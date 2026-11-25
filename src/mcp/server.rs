@@ -299,7 +299,7 @@ impl McpServer {
 impl rmcp::ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "MCP server wrapping nb CLI for LLM-friendly note-taking. \
+            "MCP server for nb notebooks with typed tools for LLM-friendly note-taking. \
              Handles markdown escaping and notebook qualification automatically.",
         )
     }

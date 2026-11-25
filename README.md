@@ -1,6 +1,7 @@
 # nb-mcp
 
-MCP server wrapping the [nb](https://github.com/xwmx/nb) CLI for LLM-friendly note-taking.
+MCP server for [nb](https://github.com/xwmx/nb) notebooks, with typed
+tools for LLM-friendly note-taking.
 
 ## Motivation
 
@@ -95,14 +96,16 @@ Add to your MCP client configuration (e.g., `.mcp.json`):
 
 ## Commands
 
-The canonical access path is the multiplexed `nb` tool with a `command`
-parameter, which reduces the token footprint of the MCP server.
+The canonical access path is the first-class tools below, each with
+a typed schema. The multiplexed `nb` tool (with a `command` parameter)
+remains as the compact backcompat surface for the retained commands.
 The `args` field must be a JSON object. Stringified JSON payloads are rejected.
 Unknown `args` fields are rejected instead of ignored; use the exact command
 schema fields or documented aliases.
 Returned identifiers such as `coordination/mcp/1` or
 `myproject:coordination/mcp/1` are `nb` selectors, not filesystem paths in the
-current repository. Notebook storage is managed by `nb` configuration.
+current repository. Notebook storage follows the `nb` store layout
+(`NB_DIR`, `~/.nbrc`, `~/.nb`; see Store Location).
 The `notebook` argument must be a bare notebook name. Use `folder` for folder
 paths and `id` / `selector` for note selectors. Existing-item commands accept
 copied selectors such as `myproject:coordination/mcp/1`, but reject conflicts
@@ -110,15 +113,15 @@ with a separate `notebook` argument.
 
 ### First-Class Tools
 
-All commands are also available as direct first-class tools with typed
-schemas: `add`, `show`, `delete`, `move`, `list`, `search`, `todo`,
-`do`, `undo`, `tasks`, `bookmark`, `folders`, `mkdir`, `import`,
-`status`, `notebooks`, plus the body-aware tools `replace_note_body`,
-`edit_note_substring`, `edit_note_lines`, `retitle_note`,
-`edit_note_tags`, and the line tools `show_note_lines`,
-`search_note_lines`. These bypass the multiplexed command dispatch. The
-multiplexed `nb` tool remains as the compact/backcompat compatibility
-surface for the retained commands.
+The first-class tools below are the canonical interface, each with a
+typed schema: `add`, `show`, `delete`, `move`, `list`, `search`,
+`todo`, `do`, `undo`, `tasks`, `bookmark`, `folders`, `mkdir`,
+`import`, `status`, `notebooks`, plus the body-aware tools
+`replace_note_body`, `edit_note_substring`, `edit_note_lines`,
+`retitle_note`, `edit_note_tags`, and the line tools
+`show_note_lines`, `search_note_lines`. The multiplexed `nb` tool
+bypasses nothing: it routes to the same handlers and remains only as
+the backcompat surface for the retained commands.
 
 ### Notes
 
