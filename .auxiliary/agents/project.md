@@ -15,6 +15,10 @@ Structured tracking stays in `nb`.
 
 Release rule: CI must be green before tagging.
 
+## Consistency Holds
+
+Future consistency holds must name artifact + notebook + single next-edit owner, or they don't gate. Cross-project consistency holds route through Coordinator.
+
 ## Notes
 
 <!-- Accumulate project-specific knowledge, constraints, deviations, and durable
