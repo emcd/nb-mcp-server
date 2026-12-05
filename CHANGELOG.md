@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Added a first-class `todos` tool (plus the `nb.todos` multiplexed
+  command): lists todo containers as summaries (`id`, `title`,
+  `path`, `task_count`, `completed_count`, `state`) with optional
+  status (alias `state`) and recursive filters; output state reads
+  `open`/`done`. `tasks` keeps listing the checklist items within
+  todos; its descriptions now say so explicitly.
+
 ## [0.16.3] - 2026-11-25
 
 ### Changed

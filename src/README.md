@@ -84,7 +84,7 @@ agent ergonomics, not for reproducing every native `nb` spelling:
 
 The server also registers direct first-class tools for all subcommands:
 `status`, `notebooks`, `add`, `show`, `delete`, `move`, `list`,
-`search`, `todo`, `do`, `undo`, `tasks`, `bookmark`, `folders`, `mkdir`,
+`search`, `todo`, `do`, `undo`, `tasks`, `todos`, `bookmark`, `folders`, `mkdir`,
 `import`, plus the body-aware tools `replace_note_body`,
 `edit_note_substring`, `edit_note_lines`, `retitle_note`,
 `edit_note_tags`, and the line tools `show_note_lines`,

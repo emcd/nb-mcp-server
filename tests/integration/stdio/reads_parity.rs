@@ -43,6 +43,14 @@ fn first_class_tasks_non_recursive_works() {
 }
 
 #[test]
+fn first_class_todos_empty_works() {
+    let shim = shim_env();
+    let mut server = start_server(&shim);
+    let response = server.call_first_class("todos", json!({}));
+    assert!(!is_tool_error(&response), "response: {response}");
+}
+
+#[test]
 fn first_class_folders_works() {
     let shim = shim_env();
     let mut server = start_server(&shim);
@@ -57,32 +65,34 @@ fn first_class_tasks_status_schema_is_plain_type() {
     let mut server = start_server(&shim);
     let response = server.list_tools();
     let tools = response["result"]["tools"].as_array().unwrap();
-    let tasks_tool = tools
-        .iter()
-        .find(|t| t["name"].as_str().unwrap() == "tasks")
-        .unwrap();
-    let schema = &tasks_tool["inputSchema"];
-    let status_prop = &schema["properties"]["status"];
-    // status should be a plain string enum or $ref, not a nullable union
-    assert!(
-        status_prop.get("anyOf").is_none()
-            && status_prop.get("oneOf").is_none(),
-        "tasks.status should not be a nullable union"
-    );
-    // status should be a string type or $ref to TaskStatus
-    let is_string_type = status_prop["type"].as_str() == Some("string");
-    let has_ref = status_prop["$ref"].is_string();
-    assert!(
-        is_string_type || has_ref,
-        "tasks.status should be string type or $ref, got: {status_prop}"
-    );
-    // status should not be in required array
-    let required = schema["required"].as_array();
-    if let Some(req) = required {
+    for tool_name in ["tasks", "todos"] {
+        let tool = tools
+            .iter()
+            .find(|t| t["name"].as_str().unwrap() == tool_name)
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        let status_prop = &schema["properties"]["status"];
+        // status should be a plain string enum or $ref, not a nullable union
         assert!(
-            !req.iter().any(|r| r.as_str() == Some("status")),
-            "tasks.status should not be required"
+            status_prop.get("anyOf").is_none()
+                && status_prop.get("oneOf").is_none(),
+            "{tool_name}.status should not be a nullable union"
         );
+        // status should be a string type or $ref to the state enum
+        let is_string_type = status_prop["type"].as_str() == Some("string");
+        let has_ref = status_prop["$ref"].is_string();
+        assert!(
+            is_string_type || has_ref,
+            "{tool_name}.status should be string type or $ref, got: {status_prop}"
+        );
+        // status should not be in required array
+        let required = schema["required"].as_array();
+        if let Some(req) = required {
+            assert!(
+                !req.iter().any(|r| r.as_str() == Some("status")),
+                "{tool_name}.status should not be required"
+            );
+        }
     }
 }
 

@@ -253,7 +253,7 @@ pub(crate) struct TaskIdArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TasksArgs {
-    /// Folder path to list todos from; do not include notebook-qualified syntax.
+    /// Folder path to list checklist items within todos from; do not include notebook-qualified syntax.
     #[serde(default)]
     #[schemars(with = "String")]
     pub(crate) folder: Option<String>,
@@ -265,7 +265,7 @@ pub(crate) struct TasksArgs {
     /// Defaults to true; set false for folder-only scope.
     #[serde(default = "default_true", alias = "recurse")]
     pub(crate) recursive: bool,
-    /// Bare notebook name to list todos from (uses default if not specified).
+    /// Bare notebook name to list checklist items within todos from (uses default if not specified).
     #[serde(default)]
     #[schemars(with = "String")]
     pub(crate) notebook: Option<String>,
@@ -284,6 +284,51 @@ impl Default for TasksArgs {
 
 fn default_true() -> bool {
     true
+}
+
+/// State filter for todo containers (`open` or `closed`).
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TodosStateFilter {
+    /// Return open todo containers.
+    Open,
+    /// Return closed todo containers.
+    Closed,
+}
+
+/// Arguments for listing todo containers (the notes themselves, not
+/// the checklist items within them — use `tasks` for those).
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TodosArgs {
+    /// Folder path to list todo containers from; do not include notebook-qualified syntax.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub(crate) folder: Option<String>,
+    /// Optional status filter (`open` or `closed`); `state` is accepted
+    /// as an alias. Output state reads `open`/`done`.
+    #[serde(alias = "state", default)]
+    #[schemars(with = "TodosStateFilter")]
+    pub(crate) status: Option<TodosStateFilter>,
+    /// Whether to include todo containers from descendant folders.
+    /// Defaults to true; set false for folder-only scope.
+    #[serde(default = "default_true", alias = "recurse")]
+    pub(crate) recursive: bool,
+    /// Bare notebook name to list todo containers from (uses default if not specified).
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub(crate) notebook: Option<String>,
+}
+
+impl Default for TodosArgs {
+    fn default() -> Self {
+        Self {
+            folder: None,
+            status: None,
+            recursive: true,
+            notebook: None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]

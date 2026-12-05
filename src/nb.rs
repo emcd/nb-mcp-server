@@ -10,4 +10,5 @@ pub use nb_api::{
     Fingerprint, KindSet, LineAnchor, LineEdit, LineEol, LinePosition,
     LineRef, NbClient, NbError, NoteTarget, Occurrence, SearchMode,
     SearchNoteLines, ShowNote, ShowNoteLines, TaskStatus, TodoState,
+    TodoSummary,
 };

@@ -36,12 +36,12 @@ pub(crate) fn help_tool(
                 "nb.search takes queries[] (required, non-empty), plus mode: any (default OR) or all (AND).",
                 "nb.todo requires title; optional description (alias content) maps to nb --description; optional tasks[] creates checklist items via repeated --task flags.",
                 "Compatibility aliases: note commands selector->id, nb.todo content->description, nb.folders folder->parent, nb.mkdir folder->path.",
-                "nb.tasks is recursive by default; pass recursive:false to limit to the selected folder.",
+                "nb.tasks lists checklist items within todos, recursively by default; pass recursive:false to limit to the selected folder. nb.todos lists the todo containers themselves as summaries — use it, not nb.tasks, when you want the todos.",
                 "In nb.list output, todo state comes from [ ] / [x] in titles; leading glyphs like ✔️ are item-type markers from nb.",
                 "The legacy nb.edit command is removed in the nb-api 0.3 cutover. Use the direct body-aware tools replace_note_body, edit_note_substring, edit_note_lines, retitle_note, or edit_note_tags.",
                 "Body-aware tools (replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags) and line tools (show_note_lines, search_note_lines) are direct-only: they have no multiplexed aliases.",
                 "Call help with query 'nb.<command>' for exact command schemas.",
-                "First-class tools: add, show, delete, move, list, search, todo, do, undo, tasks, bookmark, folders, mkdir, import, status, notebooks, replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags, show_note_lines, search_note_lines. These expose typed schemas directly and bypass the multiplexed command dispatch. Some clients may display these with server-prefixed names (e.g., nb_add)."
+                "First-class tools: add, show, delete, move, list, search, todo, do, undo, tasks, todos, bookmark, folders, mkdir, import, status, notebooks, replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags, show_note_lines, search_note_lines. These expose typed schemas directly and bypass the multiplexed command dispatch. Some clients may display these with server-prefixed names (e.g., nb_add)."
             ],
             "commands": [
                 {"command": "nb.status", "description": "Show current notebook and stats"},
@@ -55,7 +55,8 @@ pub(crate) fn help_tool(
                 {"command": "nb.todo", "description": "Create a todo item (DocumentKind::Todo; use for checklists, not `add`)"},
                 {"command": "nb.do", "description": "Mark a todo as complete (optional task_number)"},
                 {"command": "nb.undo", "description": "Reopen a completed todo (optional task_number)"},
-                {"command": "nb.tasks", "description": "List todo items recursively (optional status: open|closed)"},
+                {"command": "nb.tasks", "description": "List checklist items within todos recursively (optional status: open|closed)"},
+                {"command": "nb.todos", "description": "List todo containers as summaries (optional status: open|closed, alias state; output state: open|done)"},
                 {"command": "nb.bookmark", "description": "Save a URL as a bookmark (folder required by default)"},
                 {"command": "nb.folders", "description": "List folders in notebook"},
                 {"command": "nb.mkdir", "description": "Create a folder"},
@@ -73,7 +74,8 @@ pub(crate) fn help_tool(
                 {"tool": "todo", "description": "Create a todo item (DocumentKind::Todo; use for checklists, not `add`)"},
                 {"tool": "do", "description": "Mark a todo as complete"},
                 {"tool": "undo", "description": "Reopen a completed todo"},
-                {"tool": "tasks", "description": "List todo items (optional status: open|closed)"},
+                {"tool": "tasks", "description": "List checklist items within todos (optional status: open|closed)"},
+                {"tool": "todos", "description": "List todo containers as summaries (optional status: open|closed, alias state; output state: open|done)"},
                 {"tool": "bookmark", "description": "Save a URL as a bookmark (folder required by default)"},
                 {"tool": "folders", "description": "List folders in notebook"},
                 {"tool": "mkdir", "description": "Create a folder"},
@@ -143,8 +145,13 @@ pub(crate) fn help_tool(
         ),
         "nb.tasks" => command_help(
             "nb.tasks",
-            "List todo items recursively (optional status: open|closed, set recursive:false for folder-only)",
+            "List checklist items within todos recursively (optional status: open|closed, set recursive:false for folder-only). Use `nb.todos` for the todo containers.",
             json_schema_for::<TasksArgs>(),
+        ),
+        "nb.todos" => command_help(
+            "nb.todos",
+            "List todo containers as summaries: id, title, path, task_count, completed_count, state (optional status: open|closed, alias state; output state reads open|done; set recursive:false for folder-only)",
+            json_schema_for::<TodosArgs>(),
         ),
         "nb.bookmark" => command_help(
             "nb.bookmark",
@@ -229,8 +236,13 @@ pub(crate) fn help_tool(
         ),
         "tasks" => first_class_help(
             "tasks",
-            "List todo items (optional status: open|closed, recursive defaults to true).",
+            "List checklist items within todos (optional status: open|closed, recursive defaults to true). Use `todos` for the todo containers themselves.",
             json_schema_for::<TasksArgs>(),
+        ),
+        "todos" => first_class_help(
+            "todos",
+            "List todo containers as summaries: id, title, path, task_count, completed_count, state (optional status: open|closed, alias state; output state reads open|done; recursive defaults to true). Use `tasks` for the checklist items within them.",
+            json_schema_for::<TodosArgs>(),
         ),
         "bookmark" => first_class_help(
             "bookmark",

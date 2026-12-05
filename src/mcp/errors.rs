@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::nb::{
     CommitOutcome, EntityKind, Fingerprint, KindSet, NbError, ShowNote,
+    TodoSummary,
 };
 
 use super::envelopes::ShowEnvelope;
@@ -157,6 +158,35 @@ pub(crate) fn show_result(
 fn typed_result<T: Serialize>(result: Result<T, NbError>) -> CallToolResult {
     match result {
         Ok(value) => json_success(&value),
+        Err(err) => CallToolResult::error(vec![ContentBlock::text(
+            present_nb_error(&err),
+        )]),
+    }
+}
+
+/// Present a `Result<Vec<TodoSummary>, NbError>` (todo containers)
+/// as a structured JSON tool result. A non-UTF-8 container still
+/// refuses, but the diagnostic names the listing (not `show`).
+pub(crate) fn todos_result(
+    result: Result<Vec<TodoSummary>, NbError>,
+) -> CallToolResult {
+    match result {
+        Ok(summaries) => json_success(&summaries),
+        Err(NbError::NonUtf8 {
+            selector,
+            path,
+            kind,
+            mime_hint,
+        }) => CallToolResult::error(vec![ContentBlock::text(format!(
+            "Todo listing failed: container `{path}` ({kind}) is not valid UTF-8, \
+             so its title, state, and task counts cannot be reported.{}\n\
+             Hint: convert or remove the unreadable container, or inspect its \
+             raw bytes outside MCP with `nb show {selector} --print --no-color`.",
+            mime_hint
+                .as_deref()
+                .map(|m| format!(" Detected {m}."))
+                .unwrap_or_default()
+        ))]),
         Err(err) => CallToolResult::error(vec![ContentBlock::text(
             present_nb_error(&err),
         )]),

@@ -780,3 +780,146 @@ fn wrong_kind_surfaces_translated_diagnostic() {
         "must not leak the raw kind vocabulary; got: {text:?}"
     );
 }
+
+#[test]
+fn todos_lists_containers_not_checklist_items() {
+    let env = fresh_env();
+    let mut server = RealNbServer::spawn(&env);
+    // Empty scope is an empty list, not an error.
+    let empty = server.call_first_class(
+        "todos",
+        json!({"recursive": true, "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        empty["result"]["isError"].as_bool(),
+        Some(false),
+        "empty todos should succeed; got: {empty}"
+    );
+    assert_eq!(
+        RealNbServer::result_json(&empty),
+        serde_json::json!([]),
+        "empty todos should be an empty list; got: {empty}"
+    );
+
+    let created = server.call_first_class(
+        "todo",
+        json!({
+            "folder": "deep",
+            "title": "Counted Todo",
+            "tasks": ["one", "two"],
+            "notebook": env.notebook(),
+        }),
+    );
+    assert_eq!(
+        created["result"]["isError"].as_bool(),
+        Some(false),
+        "todo create should succeed; got: {created}"
+    );
+
+    let listed = server.call_first_class(
+        "todos",
+        json!({"recursive": true, "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        listed["result"]["isError"].as_bool(),
+        Some(false),
+        "todos should succeed; got: {listed}"
+    );
+    let items = RealNbServer::result_json(&listed);
+    let item = &items[0];
+    assert_eq!(
+        items.as_array().unwrap().len(),
+        1,
+        "one container; got: {items}"
+    );
+    assert_eq!(item["title"].as_str().unwrap(), "Counted Todo");
+    assert!(item["path"].as_str().unwrap().ends_with(".todo.md"));
+    assert_eq!(item["task_count"].as_u64(), Some(2));
+    assert_eq!(item["completed_count"].as_u64(), Some(0));
+    assert_eq!(item["state"].as_str().unwrap(), "open");
+    assert!(!item["id"].as_str().unwrap().is_empty());
+
+    // Folder-only scope must not enumerate the subfolder container.
+    let flat = server.call_first_class(
+        "todos",
+        json!({"recursive": false, "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        RealNbServer::result_json(&flat),
+        serde_json::json!([]),
+        "folder-only scope must exclude subfolder containers; got: {flat}"
+    );
+
+    // Multiplexed surface agrees with first-class.
+    let multi = server.call_multiplexed(
+        "nb.todos",
+        json!({"recursive": true, "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        RealNbServer::result_json(&multi),
+        items,
+        "multiplexed nb.todos must match first-class; got: {multi}"
+    );
+
+    // Completing the container flips the state bucket.
+    let done = server.call_first_class(
+        "do",
+        json!({"id": item["path"].as_str().unwrap(), "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        done["result"]["isError"].as_bool(),
+        Some(false),
+        "do should succeed; got: {done}"
+    );
+    let closed = server.call_first_class(
+        "todos",
+        json!({"recursive": true, "status": "closed", "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        RealNbServer::result_json(&closed).as_array().unwrap().len(),
+        1,
+        "closed filter should find the completed container; got: {closed}"
+    );
+    let open = server.call_first_class(
+        "todos",
+        json!({"recursive": true, "status": "open", "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        RealNbServer::result_json(&open),
+        serde_json::json!([]),
+        "open filter should exclude the completed container; got: {open}"
+    );
+}
+
+#[test]
+fn todos_names_unreadable_container_as_listing_failure() {
+    let env = fresh_env();
+    let mut server = RealNbServer::spawn(&env);
+    // MCP content is UTF-8-only, so the malformed container is staged
+    // directly into the fixture notebook; the listing must refuse as
+    // a listing/data failure, never as a `show` args error.
+    std::fs::write(
+        env.nb_dir().join(env.notebook()).join("broken.todo.md"),
+        b"\xff\xfe not utf-8 \xff\n",
+    )
+    .unwrap();
+    let response = server.call_first_class(
+        "todos",
+        json!({"recursive": true, "notebook": env.notebook()}),
+    );
+    assert_eq!(
+        response["result"]["isError"].as_bool(),
+        Some(true),
+        "todos with an unreadable container should fail; got: {response}"
+    );
+    let text = RealNbServer::error_text(&response);
+    assert!(
+        text.contains("Todo listing failed")
+            && text.contains("broken.todo.md"),
+        "should name the listing and the container; got: {text:?}"
+    );
+    assert!(
+        !text.contains("Invalid args for show"),
+        "must not leak the show diagnostic; got: {text:?}"
+    );
+}

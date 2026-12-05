@@ -96,7 +96,7 @@ fn help_tool_describes_first_class_tools() {
     let response = server.call_help("nb");
     let help = tool_json(&response);
     let first_class = help["first_class_tools"].as_array().unwrap();
-    assert_eq!(first_class.len(), 23);
+    assert_eq!(first_class.len(), 24);
     let tool_names: Vec<&str> = first_class
         .iter()
         .map(|t| t["tool"].as_str().unwrap())
@@ -114,6 +114,7 @@ fn help_tool_describes_first_class_tools() {
         "do",
         "undo",
         "tasks",
+        "todos",
         "bookmark",
         "folders",
         "mkdir",
@@ -151,6 +152,7 @@ fn help_tool_provides_first_class_tool_schemas() {
         "do",
         "undo",
         "tasks",
+        "todos",
         "bookmark",
         "folders",
         "mkdir",
@@ -190,6 +192,7 @@ fn tools_list_exposes_first_class_tools() {
         "do",
         "undo",
         "tasks",
+        "todos",
         "bookmark",
         "folders",
         "mkdir",

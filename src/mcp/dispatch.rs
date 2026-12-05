@@ -3,7 +3,7 @@
 use anyhow::Result;
 use rmcp::{ErrorData as McpError, model::CallToolResult};
 
-use crate::nb::{EntityKind, NbError, NoteTarget};
+use crate::nb::{EntityKind, NbError, NoteTarget, TodoState};
 
 use super::McpServer;
 use super::envelopes::{
@@ -11,7 +11,8 @@ use super::envelopes::{
 };
 use super::errors::{
     nb_error_result, outcome_result, parse_fingerprint, show_result,
-    text_result, todo_shaped_add_rejection, todo_shaped_content, tool_error,
+    text_result, todo_shaped_add_rejection, todo_shaped_content, todos_result,
+    tool_error,
 };
 use super::schemas::*;
 
@@ -188,6 +189,10 @@ impl McpServer {
                         )
                         .await,
                 )
+            },
+            "todos" => {
+                let args: TodosArgs = parse_or_return!(TodosArgs, call.args);
+                self.dispatch_todos(args).await?
             },
             "bookmark" => {
                 let args: BookmarkArgs =
@@ -572,6 +577,26 @@ impl McpServer {
             )
             .await;
         Ok(text_result(result))
+    }
+
+    pub(crate) async fn dispatch_todos(
+        &self,
+        args: TodosArgs,
+    ) -> Result<CallToolResult, McpError> {
+        let state = args.status.map(|status| match status {
+            TodosStateFilter::Open => TodoState::Open,
+            TodosStateFilter::Closed => TodoState::Done,
+        });
+        let result = self
+            .nb
+            .list_todos(
+                args.folder.as_deref(),
+                state,
+                args.recursive,
+                args.notebook.as_deref(),
+            )
+            .await;
+        Ok(todos_result(result))
     }
 
     pub(crate) async fn dispatch_bookmark(

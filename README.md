@@ -115,7 +115,7 @@ with a separate `notebook` argument.
 
 The first-class tools below are the canonical interface, each with a
 typed schema: `add`, `show`, `delete`, `move`, `list`, `search`,
-`todo`, `do`, `undo`, `tasks`, `bookmark`, `folders`, `mkdir`,
+`todo`, `do`, `undo`, `tasks`, `todos`, `bookmark`, `folders`, `mkdir`,
 `import`, `status`, `notebooks`, plus the body-aware tools
 `replace_note_body`, `edit_note_substring`, `edit_note_lines`,
 `retitle_note`, `edit_note_tags`, and the line tools
@@ -141,7 +141,8 @@ the backcompat surface for the retained commands.
 | `nb.todo` | Create a todo | `folder` required by default, `title`, optional `description` (alias: `content`), optional `tasks[]`, `tags[]` |
 | `nb.do` | Mark complete | `id` (alias: `selector`), optional `task_number` |
 | `nb.undo` | Reopen | `id` (alias: `selector`), optional `task_number` |
-| `nb.tasks` | List todos | optional `status` (`open` or `closed`), optional `recursive` (`true` default) |
+| `nb.tasks` | List checklist items within todos | optional `status` (`open` or `closed`), optional `recursive` (`true` default) — use `nb.todos` for the todo containers |
+| `nb.todos` | List todo containers as summaries | optional `status` (`open`/`closed`; alias `state`; output state reads `open`/`done`), optional `recursive` (`true` default) |
 
 ### Organization
 
