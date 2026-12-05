@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "nb-mcp-server"
-version = "0.16.3"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "nb-api",
