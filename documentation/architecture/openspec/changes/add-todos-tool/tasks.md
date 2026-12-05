@@ -18,6 +18,9 @@
 
 ## 3. Review readiness
 
-- [ ] 3.1 `openspec validate add-todos-tool --strict` passes
-- [ ] 3.2 Tier-1 updated packet (this change + `reviews/10` findings as addressed)
-- [ ] 3.3 Push; QA green; release bump/tag per the normal flow (not in this change)
+- [x] 3.1 `openspec validate add-todos-tool --strict` passes
+- [x] 3.2 Tier-1 updated packets sent; findings in `reviews/9`,
+  `reviews/11`, `reviews/12` addressed via held fixups, autosquashed
+  after final approval (`reviews/13`)
+- [x] 3.3 Pushed; hosted QA green on the release commit; tagged
+  `v0.17.0`; GitHub release + crates.io `0.17.0` published
