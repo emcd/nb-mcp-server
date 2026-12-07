@@ -73,8 +73,12 @@
     "nb": {
       "type": "local",
       "command": [
-        
-        "cargo", "run", "--release", "--",
+        "mcp-revolver",
+        "-C", "/home/me/src/nb-mcp-server",
+        "--build-with", "cargo build --release",
+        "--log-file", "/tmp/nb-mcp-revolver.log",
+        "--",
+        "./target/release/nb-mcp",
         "--notebook", "nb-mcp-server",
         "--no-commit-signing"
       ],
