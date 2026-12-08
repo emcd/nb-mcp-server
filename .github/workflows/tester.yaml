@@ -7,65 +7,101 @@ on:
     branches: ['master', 'release-*']
   workflow_dispatch: {}
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
 
   initialize:
-    uses: ./.github/workflows/core--initializer.yaml
+    uses: ./.github/workflows/common-initializer.yaml
+    permissions: {}
 
-  lint:
-    needs: [initialize]
+  gates-dev:
+    needs: [initialize, hygiene]
+    permissions:
+      contents: read
+    uses: emcd/rust-project-common/.github/workflows/xrepo--tester.yaml@gha-1
+    with:
+      platforms: ${{ needs.initialize.outputs.platforms }}
+      cargo-profile: dev
+      has-library: true
+
+  gates-release:
+    needs: [initialize, hygiene]
+    permissions:
+      contents: read
+    uses: emcd/rust-project-common/.github/workflows/xrepo--tester.yaml@gha-1
+    with:
+      platforms: ${{ needs.initialize.outputs.platforms }}
+      cargo-profile: release
+      has-library: true
+
+  # Dedicated file-hygiene runner: the single sanctioned exception to running
+  # no pre-commit in CI. Hook IDs are enumerated explicitly; copiertv keeps
+  # this list identical to the template pre-commit configuration.
+  hygiene:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
 
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Check Out
+        uses: actions/checkout@v7
         with:
-          components: rustfmt, clippy
+          persist-credentials: false
 
-      - name: Check Formatting
-        run: cargo fmt --all -- --check
+      - name: Install pre-commit
+        run: pipx install pre-commit==4.6.2
 
-      - name: Run Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Check Large Files
+        run: pre-commit run check-added-large-files --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
 
-  test:
-    needs: [initialize, lint]
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJSON(needs.initialize.outputs.platforms) }}
-        exclude: ${{ fromJSON(needs.initialize.outputs.matrix-exclusions) }}
-    runs-on: ${{ matrix.platform }}
+      - name: Check Filename Case Conflict
+        run: pre-commit run check-case-conflict --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Check Merge Conflict Markers
+        run: pre-commit run check-merge-conflict --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Check Dangling Symlinks
+        run: pre-commit run check-symlinks --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Check VCS Permalinks
+        run: pre-commit run check-vcs-permalinks --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Check Destroyed Symlinks
+        run: pre-commit run destroyed-symlinks --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Check Private Keys
+        run: pre-commit run detect-private-key --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Check Mixed Line Endings
+        run: pre-commit run mixed-line-ending --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Validate JSON Files
+        run: pre-commit run check-json --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Validate TOML Files
+        run: pre-commit run check-toml --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Validate YAML Files
+        run: pre-commit run check-yaml --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Fix End of Files
+        run: pre-commit run end-of-file-fixer --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+      - name: Fix Trailing Whitespace
+        run: pre-commit run trailing-whitespace --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
+
+  final-gate:
+    needs: [gates-dev, gates-release, hygiene]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
     steps:
 
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install nb
-        # Hermetic install: clone a pinned nb tag into a temp dir,
-        # symlink into a private bin dir, and append that bin dir
-        # to PATH for the rest of the job. Pinning to `7.24.0`
-        # keeps identical nb-mcp-server commits testing against
-        # identical CLI behavior across CI runs. Matches the
-        # version we develop against locally. Skipped on Windows
-        # because the `tests/integration/real_nb_typed_errors.rs`
-        # suite is `#[cfg(unix)]` and `nb 7.24.0` is bash-only.
-        if: matrix.platform != 'windows-latest'
+      - name: Evaluate Gate Results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          set -eu
-          git clone --depth 1 --branch 7.24.0 https://github.com/xwmx/nb.git /tmp/nb
-          mkdir -p "$HOME/.local/bin"
-          ln -sf /tmp/nb/nb "$HOME/.local/bin/nb"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Build
-        run: cargo build --release
-
-      - name: Test
-        run: cargo test --release
+          python3 -c 'import json, os, sys; needs = json.loads(os.environ["NEEDS_JSON"]); bad = {k: v.get("result") for k, v in needs.items() if v.get("result") != "success"}; sys.exit("failing gates: %s" % bad if bad else print("all gate jobs succeeded"))'
+        shell: bash

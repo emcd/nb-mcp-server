@@ -2,7 +2,7 @@ name: release
 
 on:
   push:
-    tags: ['v[0-9]+.*']
+    tags: [ 'v[0-9]+.*' ]
   workflow_dispatch:
     inputs:
       dry-run:
@@ -17,113 +17,130 @@ env:
 jobs:
 
   initialize:
-    uses: ./.github/workflows/core--initializer.yaml
+    uses: ./.github/workflows/common-initializer.yaml
+    permissions: {}
 
-  test:
+  release-gates:
     needs: [initialize]
+    permissions:
+      contents: read
+    uses: emcd/rust-project-common/.github/workflows/xrepo--tester.yaml@gha-1
+    with:
+      platforms: ${{ needs.initialize.outputs.platforms }}
+      cargo-profile: release
+      has-library: true
+
+  # Local per-platform packaging. Runs unconditionally: custom off or on,
+  # dry runs, and publication-off configurations all still package, because
+  # publishers and binaries must never run on unpackaged gates.
+  package:
+    needs: [initialize, release-gates]
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         platform: ${{ fromJSON(needs.initialize.outputs.platforms) }}
-        exclude: ${{ fromJSON(needs.initialize.outputs.matrix-exclusions) }}
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform.runner }}
+    permissions:
+      contents: read
     steps:
 
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Check Out
+        uses: actions/checkout@v7
         with:
-          components: rustfmt, clippy
+          persist-credentials: false
 
-      - name: Install nb
-        # Hermetic install: clone a pinned nb tag into a temp dir,
-        # symlink into a private bin dir, and append that bin dir
-        # to PATH for the rest of the job. Pinning to `7.24.0`
-        # keeps identical nb-mcp-server commits testing against
-        # identical CLI behavior across CI runs. Matches the
-        # version we develop against locally. Skipped on Windows
-        # because the `tests/integration/real_nb_typed_errors.rs`
-        # suite is `#[cfg(unix)]` and `nb 7.24.0` is bash-only.
-        if: matrix.platform != 'windows-latest'
-        run: |
-          set -eu
-          git clone --depth 1 --branch 7.24.0 https://github.com/xwmx/nb.git /tmp/nb
-          mkdir -p "$HOME/.local/bin"
-          ln -sf /tmp/nb/nb "$HOME/.local/bin/nb"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Check Formatting
-        if: matrix.platform == 'ubuntu-latest'
-        run: cargo fmt --all -- --check
+      - name: Add Target
+        env:
+          TARGET_TRIPLE: ${{ matrix.platform.target }}
+        run: rustup target add "${TARGET_TRIPLE}"
+        shell: bash
 
-      - name: Run Clippy
-        if: matrix.platform == 'ubuntu-latest'
-        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
 
-      - name: Build
-        run: cargo build --release
-
-      - name: Test
-        run: cargo test --release
+      - name: Package
+        run: cargo package --locked --no-verify
 
   build-binaries:
-    needs: [initialize, test]
+    needs: [initialize, release-gates, package]
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.initialize.outputs.platforms) }}
-        exclude: ${{ fromJSON(needs.initialize.outputs.matrix-exclusions) }}
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform.runner }}
     steps:
 
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Install Rust
+      - name: Set Up Toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Add Target
+        env:
+          TARGET_TRIPLE: ${{ matrix.platform.target }}
+        run: rustup target add "${TARGET_TRIPLE}"
+        shell: bash
+
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
+
       - name: Build Release Binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Determine Binary Name
         id: binary
         shell: bash
+        env:
+          BINARY_TARGET: ${{ matrix.platform.target }}
+          BINARY_OS: ${{ matrix.platform.os }}
         run: |
-          target="${{ fromJSON(needs.initialize.outputs.rust-targets)[matrix.platform] }}"
-          if [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
+          set -eu
+          target="${BINARY_TARGET}"
+          if [[ "${BINARY_OS}" == "windows" ]]; then
             binary_name="nb-mcp-${target}.exe"
-            cp target/release/nb-mcp.exe "${binary_name}"
+            cp "target/release/nb-mcp.exe" "${binary_name}"
           else
             binary_name="nb-mcp-${target}"
-            cp target/release/nb-mcp "${binary_name}"
+            cp "target/release/nb-mcp" "${binary_name}"
           fi
           echo "name=${binary_name}" >>${GITHUB_OUTPUT}
 
       - name: Upload Binary Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: binary-${{ matrix.platform }}
+          name: binary-${{ matrix.platform.os }}-${{ matrix.platform.cpu }}
           path: ${{ steps.binary.outputs.name }}
 
   build-mcpb:
     needs: [initialize, build-binaries]
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.initialize.outputs.platforms) }}
-        exclude: ${{ fromJSON(needs.initialize.outputs.matrix-exclusions) }}
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform.runner }}
     steps:
 
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download Binary Artifact
         uses: actions/download-artifact@v8
         with:
-          name: binary-${{ matrix.platform }}
+          name: binary-${{ matrix.platform.os }}-${{ matrix.platform.cpu }}
           path: artifacts
 
       - name: Install Node.js
@@ -140,18 +157,21 @@ jobs:
       - name: Build MCPB Bundle
         id: mcpb
         shell: bash
+        env:
+          BINARY_TARGET: ${{ matrix.platform.target }}
+          BINARY_OS: ${{ matrix.platform.os }}
         run: |
           set -eu
-          target="${{ fromJSON(needs.initialize.outputs.rust-targets)[matrix.platform] }}"
+          target="${BINARY_TARGET}"
           if [[ "${GITHUB_REF_NAME}" == v* ]]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            version="$(sed -n 's/^version = \"\\(.*\\)\"/\\1/p' Cargo.toml)"
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
           fi
           manifest_version="0.4"
           bundle_dir="mcpb-bundle"
           mkdir -p "${bundle_dir}/server"
-          if [[ "${{ matrix.platform }}" == "windows-latest" ]]; then
+          if [[ "${BINARY_OS}" == "windows" ]]; then
             source_binary="artifacts/nb-mcp-${target}.exe"
             binary_name="nb-mcp.exe"
           else
@@ -189,32 +209,47 @@ jobs:
       - name: Upload MCPB Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: mcpb-${{ matrix.platform }}
+          name: mcpb-${{ matrix.platform.os }}-${{ matrix.platform.cpu }}
           path: ${{ steps.mcpb.outputs.file }}
 
+  # Operator prerequisites, both one-time per crate:
+  # - Register a crates.io trusted publisher before the first release. The
+  #   template promises no tokenless first publication and stores no
+  #   long-lived token.
+  # - Binary GitHub releases require repository attestation support: a public
+  #   repository, or GitHub Enterprise Cloud for a private one. On plans
+  #   without it the publish-github job fails visibly at the attest step;
+  #   attestation is never silently skipped.
   publish-crates-io:
     if: ${{ !inputs.dry-run && startsWith(github.ref, 'refs/tags/') }}
-    needs: [test]
+    needs: [initialize, release-gates, package]
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
-      id-token: write  # Required for OIDC token exchange
+      contents: read
+      id-token: write
     steps:
 
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      - name: Install Rust
+      - name: Set Up Toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Authenticate with crates.io
-        uses: rust-lang/crates-io-auth-action@v1.0.4
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
+
+      - name: Authenticate to crates.io
         id: auth
+        uses: rust-lang/crates-io-auth-action@v1.0.6
 
       - name: Publish to crates.io
+        run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish
 
   publish-github:
     if: ${{ !inputs.dry-run && startsWith(github.ref, 'refs/tags/') }}
@@ -227,8 +262,10 @@ jobs:
       id-token: write
     steps:
 
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download All Binaries
         uses: actions/download-artifact@v8
@@ -251,6 +288,7 @@ jobs:
           sha256sum nb-mcp-* *.mcpb >SHA256SUMS.txt
 
       - name: Attest Build Provenance
+        id: attest
         uses: actions/attest@v4
         with:
           subject-path: |
@@ -258,21 +296,32 @@ jobs:
             artifacts/nb-mcp-*
             artifacts/*.mcpb
 
+      - name: Stage Attestation Bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -eu
+          cp "${BUNDLE_PATH}" "artifacts/nb-mcp-provenance.sigstore.json"
+
       - name: Create Release
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create '${{ github.ref_name }}' \
-            --repo '${{ github.repository }}' \
-            --generate-notes
+          gh release create \
+            --repo "${GITHUB_REPOSITORY}" \
+            --generate-notes \
+            -- "${RELEASE_TAG}"
 
       - name: Upload Release Artifacts
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release upload '${{ github.ref_name }}' \
-            artifacts/* \
-            --repo '${{ github.repository }}'
+          gh release upload \
+            --repo "${GITHUB_REPOSITORY}" \
+            -- "${RELEASE_TAG}" \
+            artifacts/*
 
   publish-mcp-registry:
     if: ${{ !inputs.dry-run && startsWith(github.ref, 'refs/tags/') }}

@@ -27,6 +27,10 @@ include = [
 name = "nb-mcp"
 path = "src/main.rs"
 
+[lib]
+name = "nb_mcp_server"
+path = "src/lib.rs"
+
 [dependencies]
 # nb API primitives
 nb-api = { version = "0.4.6", features = ["schemars"] }
