@@ -60,6 +60,9 @@ jobs:
         run: test -f Cargo.lock || cargo generate-lockfile
         shell: bash
 
+      - name: Install nextest
+        run: cargo install cargo-nextest --version 0.9.146 --locked
+
       - name: Test (Dev)
         if: ${{ inputs.cargo-profile == 'dev' }}
         run: cargo nextest run --locked --features live-nb --no-tests=warn --config-file .auxiliary/configuration/nextest.toml

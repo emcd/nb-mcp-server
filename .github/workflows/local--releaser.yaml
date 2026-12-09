@@ -53,6 +53,9 @@ jobs:
         run: test -f Cargo.lock || cargo generate-lockfile
         shell: bash
 
+      - name: Install nextest
+        run: cargo install cargo-nextest --version 0.9.146 --locked
+
       - name: Build
         run: cargo build --release --locked --features live-nb
         env:
