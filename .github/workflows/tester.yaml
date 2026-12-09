@@ -92,8 +92,21 @@ jobs:
       - name: Fix Trailing Whitespace
         run: pre-commit run trailing-whitespace --config .auxiliary/configuration/pre-commit.yaml --hook-stage pre-commit --all-files --show-diff-on-failure
 
+  # Consumer-owned gates live in ./.github/workflows/local--tester.yaml
+  # (authored by the consumer, never rendered by the template). This job
+  # calls it as an independent gate alongside the template gates. Job-level
+  # uses: reusable workflows cannot be invoked from a step.
+  custom:
+    needs: [initialize]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/local--tester.yaml
+    with:
+      platforms: ${{ needs.initialize.outputs.platforms }}
+      cargo-profile: dev
+
   final-gate:
-    needs: [gates-dev, gates-release, hygiene]
+    needs: [gates-dev, gates-release, hygiene, custom]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

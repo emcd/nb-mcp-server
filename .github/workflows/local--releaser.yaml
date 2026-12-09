@@ -1,7 +1,8 @@
 name: local-releaser
 
-# Consumer-owned starting point for the template `custom-release` gate job.
-# Fill in real release gates; this stub fails loudly until replaced. Never
+# Consumer-owned release gates for the template `custom-release` job:
+# nb-provisioned release test matrix (live-nb coverage the shared
+# release gates cannot provide) plus package verification. Never
 # overwritten by template updates (_skip_if_exists).
 on:
   workflow_call:
@@ -19,11 +20,64 @@ permissions:
   contents: read
 
 jobs:
-  implement:
+
+  matrix-test-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install nb
+        id: setup-nb
+        uses: emcd/nb-api/.github/actions/setup-nb@v0.3.1
+        with:
+          version: '7.24.0'
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Target
+        env:
+          TARGET_TRIPLE: ${{ matrix.platform.target }}
+        run: rustup target add "${TARGET_TRIPLE}"
+        shell: bash
+
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
+
+      - name: Build
+        run: cargo build --release --locked --features live-nb
+        env:
+          NB_API_TEST_NB: ${{ steps.setup-nb.outputs.nb-exec }}
+
+      - name: Test
+        run: cargo nextest run --release --locked --features live-nb --no-tests=warn --config-file .auxiliary/configuration/nextest.toml
+        env:
+          RUST_BACKTRACE: '1'
+          NB_API_TEST_NB: ${{ steps.setup-nb.outputs.nb-exec }}
+
+  package-verify:
     runs-on: ubuntu-latest
     steps:
 
-      - name: Fail Loudly Until Implemented
-        run: |
-          echo 'local--releaser.yaml is a stub: implement consumer release gates, keeping the declared inputs.' >&2
-          exit 1
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify Package
+        run: cargo package --no-verify --list
+
+      - name: Dry-Run Publish
+        run: cargo publish --dry-run --locked

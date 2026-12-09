@@ -30,6 +30,19 @@ jobs:
       cargo-profile: release
       has-library: true
 
+  # Consumer-owned release gates live in ./.github/workflows/local--releaser.yaml
+  # (authored by the consumer, never rendered by the template). Publish jobs
+  # wait on it alongside the release gates. Job-level uses: reusable
+  # workflows cannot be invoked from a step.
+  custom-release:
+    needs: [initialize]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/local--releaser.yaml
+    with:
+      platforms: ${{ needs.initialize.outputs.platforms }}
+      cargo-profile: release
+
   # Local per-platform packaging. Runs unconditionally: custom off or on,
   # dry runs, and publication-off configurations all still package, because
   # publishers and binaries must never run on unpackaged gates.
@@ -66,7 +79,7 @@ jobs:
         run: cargo package --locked --no-verify
 
   build-binaries:
-    needs: [initialize, release-gates, package]
+    needs: [initialize, release-gates, package, custom-release]
     permissions:
       contents: read
     strategy:
@@ -222,7 +235,7 @@ jobs:
   #   attestation is never silently skipped.
   publish-crates-io:
     if: ${{ !inputs.dry-run && startsWith(github.ref, 'refs/tags/') }}
-    needs: [initialize, release-gates, package]
+    needs: [initialize, release-gates, package, custom-release]
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:

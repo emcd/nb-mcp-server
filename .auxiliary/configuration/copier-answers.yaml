@@ -10,7 +10,7 @@ crate_shape:
 - library
 description: MCP server wrapping the nb CLI for LLM-friendly note-taking
 enable_benchmarking: false
-enable_custom_ci: false
+enable_custom_ci: true
 enable_fuzzing: false
 enable_property_tests: false
 enable_publication: true

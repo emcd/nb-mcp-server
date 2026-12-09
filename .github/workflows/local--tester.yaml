@@ -1,8 +1,12 @@
 name: local-tester
 
-# Consumer-owned starting point for the template `custom` gate job. Fill in
-# real gates; this stub fails loudly until replaced. Never overwritten by
-# template updates (_skip_if_exists).
+# Consumer-owned gates for the template `custom` job: nb-provisioned
+# matrix tests (live-nb coverage the shared gates cannot provide) plus
+# wider clippy over all features (the shared gates run
+# --no-default-features by design, so the live-nb gate stays covered
+# here). Bound to the adopted cartesian cells; no has-library input
+# (this crate's shape is known). Never overwritten by template updates
+# (_skip_if_exists).
 on:
   workflow_call:
     inputs:
@@ -19,11 +23,71 @@ permissions:
   contents: read
 
 jobs:
-  implement:
+
+  matrix-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install nb
+        # Pinned to the version we develop against, from nb-api's
+        # reusable action. Exposes nb-exec for NB_API_TEST_NB so
+        # NbTestEnv resolves nb deterministically. Live-nb probes stay
+        # #[cfg(unix)]: nb 7.24.0 is bash-only.
+        id: setup-nb
+        uses: emcd/nb-api/.github/actions/setup-nb@v0.3.1
+        with:
+          version: '7.24.0'
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Target
+        env:
+          TARGET_TRIPLE: ${{ matrix.platform.target }}
+        run: rustup target add "${TARGET_TRIPLE}"
+        shell: bash
+
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
+
+      - name: Test (Dev)
+        if: ${{ inputs.cargo-profile == 'dev' }}
+        run: cargo nextest run --locked --features live-nb --no-tests=warn --config-file .auxiliary/configuration/nextest.toml
+        env:
+          NB_API_TEST_NB: ${{ steps.setup-nb.outputs.nb-exec }}
+
+      - name: Test (Release)
+        if: ${{ inputs.cargo-profile == 'release' }}
+        env:
+          RUST_BACKTRACE: '1'
+          NB_API_TEST_NB: ${{ steps.setup-nb.outputs.nb-exec }}
+        run: cargo nextest run --locked --features live-nb --release --no-tests=warn --config-file .auxiliary/configuration/nextest.toml
+
+  clippy-all-features:
+    # Wider local clippy: the shared gates run --no-default-features by
+    # design, so the live-nb feature gate stays covered here.
     runs-on: ubuntu-latest
     steps:
 
-      - name: Fail Loudly Until Implemented
-        run: |
-          echo 'local--tester.yaml is a stub: implement consumer gates, keeping the declared inputs.' >&2
-          exit 1
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Run Clippy (all features)
+        run: cargo clippy --all-targets --all-features -- -D warnings
