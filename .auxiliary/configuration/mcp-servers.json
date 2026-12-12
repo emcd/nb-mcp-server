@@ -15,13 +15,14 @@
       ]
     },
     "nb": {
-      "command": "cargo",
+      "command": "mcp-revolver",
       "args": [
-        "run",
-        "--release",
+        "-C", "/home/me/src/nb-mcp-server",
+        "--build-with", "cargo build --release",
+        "--log-file", "/tmp/nb-mcp-revolver.log",
         "--",
-        "--notebook",
-        "nb-mcp-server",
+        "./target/release/nb-mcp",
+        "--notebook", "nb-mcp-server",
         "--no-commit-signing"
       ]
     }
