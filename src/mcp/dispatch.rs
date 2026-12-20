@@ -1,19 +1,34 @@
 //! Dispatch for the multiplexed `nb` tool and all first-class tools.
 
+use std::path::Path;
+
 use anyhow::Result;
 use rmcp::{ErrorData as McpError, model::CallToolResult};
 
-use crate::nb::{EntityKind, NbError, NoteTarget, TodoState};
+use crate::nb::{EntityKind, NbError, NoteTarget, PatternSyntax, TodoState};
 
 use super::McpServer;
 use super::envelopes::{
     convert_mcp_line_edits, search_note_lines_result, show_note_lines_result,
 };
 use super::errors::{
-    nb_error_result, outcome_result, parse_fingerprint, show_result,
-    text_result, todo_shaped_add_rejection, todo_shaped_content, todos_result,
-    tool_error,
+    entries_result, nb_error_result, notebooks_result, outcome_result,
+    parse_fingerprint, show_result, tasks_result, text_result,
+    todo_shaped_add_rejection, todo_shaped_content, todos_result, tool_error,
 };
+
+/// URL-shaped import sources route to `import_url`; everything else
+/// is a local path for `import_note` (mirrors the upstream refusal
+/// shape: local import refuses any `://` source).
+fn is_url_shaped(source: &str) -> bool {
+    source.contains("://")
+}
+
+const URL_IMPORT_DISABLED: &str = "URL import is disabled.\n\
+     Reason: this server was started without network access.\n\
+     Hint: restart the server with --allow-network (or set \
+     NB_MCP_ALLOW_NETWORK=true) to import from trusted URLs, or import \
+     a local file instead.";
 use super::schemas::*;
 
 impl McpServer {
@@ -41,6 +56,11 @@ impl McpServer {
         // Strip "nb." prefix if present.
         let subcommand = command.strip_prefix("nb.").unwrap_or(command);
 
+        // One dispatch lock for the whole call: no subprocess launch
+        // (git, rc evaluation, converter spawn) overlaps another
+        // call's launch window on either surface.
+        let dispatch_guard = self.dispatch_lock.clone().lock_owned().await;
+
         let result = match subcommand {
             "status" => {
                 let args: StatusArgs = parse_or_return!(StatusArgs, call.args);
@@ -50,7 +70,10 @@ impl McpServer {
                         .await,
                 )
             },
-            "notebooks" => text_result(self.nb.list_notebooks().await),
+            "notebooks" => notebooks_result(
+                self.nb.list_notebook_names().await,
+                self.default_notebook.as_deref(),
+            ),
             "add" => {
                 let args: AddArgs = parse_or_return!(AddArgs, call.args);
                 if todo_shaped_content(&args.content) {
@@ -86,11 +109,7 @@ impl McpServer {
             },
             "delete" => {
                 let args: DeleteArgs = parse_or_return!(DeleteArgs, call.args);
-                outcome_result(
-                    self.nb
-                        .delete_note(&args.id, args.notebook.as_deref())
-                        .await,
-                )
+                self.perform_delete(args).await
             },
             "move" => {
                 let args: MoveArgs = parse_or_return!(MoveArgs, call.args);
@@ -106,9 +125,9 @@ impl McpServer {
             },
             "list" => {
                 let args: ListArgs = parse_or_return!(ListArgs, call.args);
-                text_result(
+                entries_result(
                     self.nb
-                        .list_notes(
+                        .list_notes_typed(
                             args.folder.as_deref(),
                             &args.tags,
                             args.limit,
@@ -126,11 +145,13 @@ impl McpServer {
                          Hint: pass queries as an array of one or more strings.",
                     ));
                 }
-                text_result(
+                entries_result(
                     self.nb
-                        .search_notes(
+                        .search_notes_typed(
                             &args.queries,
                             args.mode,
+                            PatternSyntax::Regex,
+                            true,
                             &args.tags,
                             args.folder.as_deref(),
                             args.notebook.as_deref(),
@@ -179,20 +200,21 @@ impl McpServer {
             },
             "tasks" => {
                 let args: TasksArgs = parse_or_return!(TasksArgs, call.args);
-                text_result(
+                tasks_result(
                     self.nb
-                        .list_tasks(
+                        .list_tasks_detailed(
                             args.folder.as_deref(),
                             args.status,
                             args.recursive,
                             args.notebook.as_deref(),
                         )
                         .await,
+                    args.status,
                 )
             },
             "todos" => {
                 let args: TodosArgs = parse_or_return!(TodosArgs, call.args);
-                self.dispatch_todos(args).await?
+                self.dispatch_todos_inner(args).await?
             },
             "bookmark" => {
                 let args: BookmarkArgs =
@@ -213,9 +235,9 @@ impl McpServer {
             "folders" => {
                 let args: FoldersArgs =
                     parse_or_return!(FoldersArgs, call.args);
-                text_result(
+                entries_result(
                     self.nb
-                        .list_folders(
+                        .list_folders_typed(
                             args.parent.as_deref(),
                             args.notebook.as_deref(),
                         )
@@ -232,17 +254,9 @@ impl McpServer {
             },
             "import" => {
                 let args: ImportArgs = parse_or_return!(ImportArgs, call.args);
-                text_result(
-                    self.nb
-                        .import_note(
-                            &args.source,
-                            args.folder.as_deref(),
-                            args.filename.as_deref(),
-                            args.convert,
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
+                return Ok(self
+                    .dispatch_import_locked(args, dispatch_guard)
+                    .await);
             },
             "replace_note_body"
             | "edit_note_substring"
@@ -274,6 +288,7 @@ impl McpServer {
         &self,
         args: AddArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         if todo_shaped_content(&args.content) {
             return Ok(todo_shaped_add_rejection());
         }
@@ -294,6 +309,7 @@ impl McpServer {
         &self,
         args: SearchArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         if args.queries.is_empty() {
             return Ok(tool_error(
                 "Invalid args for search.\n\
@@ -303,21 +319,24 @@ impl McpServer {
         }
         let result = self
             .nb
-            .search_notes(
+            .search_notes_typed(
                 &args.queries,
                 args.mode,
+                PatternSyntax::Regex,
+                true,
                 &args.tags,
                 args.folder.as_deref(),
                 args.notebook.as_deref(),
             )
             .await;
-        Ok(text_result(result))
+        Ok(entries_result(result))
     }
 
     pub(crate) async fn dispatch_todo(
         &self,
         args: TodoArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
             .add_todo(
@@ -336,22 +355,24 @@ impl McpServer {
         &self,
         args: ListArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
-            .list_notes(
+            .list_notes_typed(
                 args.folder.as_deref(),
                 &args.tags,
                 args.limit,
                 args.notebook.as_deref(),
             )
             .await;
-        Ok(text_result(result))
+        Ok(entries_result(result))
     }
 
     pub(crate) async fn dispatch_status(
         &self,
         args: StatusArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result =
             self.nb.show_notebook_status(args.notebook.as_deref()).await;
         Ok(text_result(result))
@@ -360,14 +381,16 @@ impl McpServer {
     pub(crate) async fn dispatch_notebooks(
         &self,
     ) -> Result<CallToolResult, McpError> {
-        let result = self.nb.list_notebooks().await;
-        Ok(text_result(result))
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
+        let result = self.nb.list_notebook_names().await;
+        Ok(notebooks_result(result, self.default_notebook.as_deref()))
     }
 
     pub(crate) async fn dispatch_show(
         &self,
         args: ShowArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result =
             self.nb.show_note(&args.id, args.notebook.as_deref()).await;
         Ok(show_result(result))
@@ -377,6 +400,7 @@ impl McpServer {
         &self,
         args: ReplaceNoteBodyArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let fingerprint = match parse_fingerprint(&args.fingerprint) {
             Ok(fp) => fp,
             Err(err) => return Ok(nb_error_result(err)),
@@ -398,6 +422,7 @@ impl McpServer {
         &self,
         args: EditNoteSubstringArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let fingerprint = match args.fingerprint.as_deref() {
             Some(value) => match parse_fingerprint(value) {
                 Ok(fp) => Some(fp),
@@ -425,6 +450,7 @@ impl McpServer {
         &self,
         args: EditNoteLinesArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
         let edits = convert_mcp_line_edits(args.edits);
         let result = self
@@ -438,6 +464,7 @@ impl McpServer {
         &self,
         args: RetitleNoteArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
         let result = self
             .nb
@@ -450,6 +477,7 @@ impl McpServer {
         &self,
         args: EditNoteTagsArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
         let result = self
             .nb
@@ -467,6 +495,7 @@ impl McpServer {
         &self,
         args: ShowNoteLinesArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
         let result = self
             .nb
@@ -484,10 +513,17 @@ impl McpServer {
         &self,
         args: SearchNoteLinesArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
         let result = self
             .nb
-            .search_note_lines(target, &args.pattern, args.notebook.as_deref())
+            .search_note_lines(
+                target,
+                &args.pattern,
+                PatternSyntax::Literal,
+                false,
+                args.notebook.as_deref(),
+            )
             .await;
         Ok(search_note_lines_result(result))
     }
@@ -496,13 +532,19 @@ impl McpServer {
         &self,
         args: DeleteArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
+        Ok(self.perform_delete(args).await)
+    }
+
+    /// Shared delete routing (caller holds the dispatch lock):
+    /// folder targets surface as typed `WrongKind` from
+    /// `delete_note` and follow to `delete_folder` behind the same
+    /// tool on both surfaces.
+    async fn perform_delete(&self, args: DeleteArgs) -> CallToolResult {
         let result = self
             .nb
             .delete_note(&args.id, args.notebook.as_deref())
             .await;
-        // Upstream reports folder targets with the typed WrongKind
-        // variant (expected file kinds, observed Folder); follow it
-        // behind the same tool so `delete` keeps working for both.
         let is_folder = matches!(
             &result,
             Err(NbError::WrongKind { actual, .. })
@@ -519,13 +561,14 @@ impl McpServer {
         } else {
             result
         };
-        Ok(outcome_result(result))
+        outcome_result(result)
     }
 
     pub(crate) async fn dispatch_move(
         &self,
         args: MoveArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
             .move_note(&args.id, &args.destination, args.notebook.as_deref())
@@ -537,6 +580,7 @@ impl McpServer {
         &self,
         args: TaskIdArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
             .mark_task_done(
@@ -552,6 +596,7 @@ impl McpServer {
         &self,
         args: TaskIdArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
             .unmark_task_done(
@@ -567,19 +612,31 @@ impl McpServer {
         &self,
         args: TasksArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
-            .list_tasks(
+            .list_tasks_detailed(
                 args.folder.as_deref(),
                 args.status,
                 args.recursive,
                 args.notebook.as_deref(),
             )
             .await;
-        Ok(text_result(result))
+        Ok(tasks_result(result, args.status))
     }
 
     pub(crate) async fn dispatch_todos(
+        &self,
+        args: TodosArgs,
+    ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
+        self.dispatch_todos_inner(args).await
+    }
+
+    /// Todos listing without locking (caller holds the lock).
+    /// Recursion delegates to the upstream `list_todos` scope
+    /// handling; there is no MCP-side walk.
+    async fn dispatch_todos_inner(
         &self,
         args: TodosArgs,
     ) -> Result<CallToolResult, McpError> {
@@ -603,6 +660,7 @@ impl McpServer {
         &self,
         args: BookmarkArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
             .add_bookmark(
@@ -621,17 +679,22 @@ impl McpServer {
         &self,
         args: FoldersArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
-            .list_folders(args.parent.as_deref(), args.notebook.as_deref())
+            .list_folders_typed(
+                args.parent.as_deref(),
+                args.notebook.as_deref(),
+            )
             .await;
-        Ok(text_result(result))
+        Ok(entries_result(result))
     }
 
     pub(crate) async fn dispatch_mkdir(
         &self,
         args: MkdirArgs,
     ) -> Result<CallToolResult, McpError> {
+        let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
             .add_folder(&args.path, args.notebook.as_deref())
@@ -643,17 +706,81 @@ impl McpServer {
         &self,
         args: ImportArgs,
     ) -> Result<CallToolResult, McpError> {
-        let result = self
-            .nb
-            .import_note(
-                &args.source,
-                args.folder.as_deref(),
-                args.filename.as_deref(),
-                args.convert,
-                args.notebook.as_deref(),
-            )
-            .await;
-        Ok(text_result(result))
+        let guard = self.dispatch_lock.clone().lock_owned().await;
+        Ok(self.dispatch_import_locked(args, guard).await)
+    }
+
+    /// Import under an already-acquired dispatch guard. URL-shaped
+    /// sources route to `import_url` behind the network opt-in;
+    /// local paths route to `import_note` verbatim (`convert`
+    /// ignored, nb parity). Convert-on-URL runs on a spawned task
+    /// that owns the guard: cancelling the requesting call detaches
+    /// the await but the task keeps the lock until the library call
+    /// returns observably.
+    async fn dispatch_import_locked(
+        &self,
+        args: ImportArgs,
+        guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> CallToolResult {
+        if is_url_shaped(&args.source) && args.convert && self.allow_network {
+            let nb = self.nb.clone();
+            let source = args.source.clone();
+            let folder = args.folder.clone();
+            let filename = args.filename.clone();
+            let notebook = args.notebook.clone();
+            let handle = tokio::spawn(async move {
+                let _guard = guard;
+                outcome_result(
+                    nb.import_url(
+                        &source,
+                        folder.as_deref(),
+                        filename.as_deref(),
+                        true,
+                        notebook.as_deref(),
+                    )
+                    .await,
+                )
+            });
+            return match handle.await {
+                Ok(result) => result,
+                Err(err) => tool_error(format!(
+                    "Conversion import failed: {err}.\n\
+                     Hint: import without conversion, or retry."
+                )),
+            };
+        }
+        let _guard = guard;
+        self.perform_import(args).await
+    }
+
+    /// Unshielded import routing (caller holds the dispatch lock).
+    async fn perform_import(&self, args: ImportArgs) -> CallToolResult {
+        if is_url_shaped(&args.source) {
+            if !self.allow_network {
+                return tool_error(URL_IMPORT_DISABLED);
+            }
+            return outcome_result(
+                self.nb
+                    .import_url(
+                        &args.source,
+                        args.folder.as_deref(),
+                        args.filename.as_deref(),
+                        args.convert,
+                        args.notebook.as_deref(),
+                    )
+                    .await,
+            );
+        }
+        outcome_result(
+            self.nb
+                .import_note(
+                    Path::new(&args.source),
+                    args.folder.as_deref(),
+                    args.filename.as_deref(),
+                    args.notebook.as_deref(),
+                )
+                .await,
+        )
     }
 }
 

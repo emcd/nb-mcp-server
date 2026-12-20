@@ -1,30 +1,42 @@
-//! Bash-shim stdio harness (fake `nb` CLI process, JSON-RPC helpers).
+//! Hermetic stdio harness: native fixture (`NbTestEnv::new_hermetic`)
+//! plus JSON-RPC helpers. The fixture initializes its notebook
+//! natively (real git worktree with an initial commit), so the
+//! native 0.5 read/write paths run exactly as in production with
+//! zero `nb` spawns.
 
 use std::{
-    fs,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
+use nb_api::testing::NbTestEnv;
 use serde_json::{Value, json};
 
-pub(crate) const SHIM_DIR: &str = "tests/support";
 pub(crate) const TEST_NOTEBOOK: &str = "mcp-stdio-testbook";
-pub(crate) const TEMP_TEST_ROOT: &str = ".auxiliary/temporary/tests";
-pub(crate) static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) struct ShimEnv {
-    pub(crate) root: PathBuf,
-    pub(crate) path: String,
+/// MCP policy env vars scrubbed from spawned servers by default so
+/// ambient environment cannot silently change case defaults.
+pub(crate) const MCP_POLICY_ENV_VARS: &[&str] = &[
+    "NB_MCP_ALLOW_COMMIT_SIGNING",
+    "NB_MCP_ALLOW_NETWORK",
+    "NB_MCP_ALLOW_NONTEXTUAL_WITHOUT_LFS",
+    "NB_MCP_ALLOW_TOP_LEVEL_NOTES",
+    "NB_MCP_INITIALIZE_LFS",
+    "NB_MCP_NBRC_MODE",
+    "NB_MCP_NOTEBOOK",
+];
+
+pub(crate) struct HermeticEnv {
+    pub(crate) env: NbTestEnv,
 }
-impl Drop for ShimEnv {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+
+impl HermeticEnv {
+    pub(crate) fn notebook_dir(&self) -> PathBuf {
+        self.env.nb_dir().join(self.env.notebook())
     }
 }
+
 pub(crate) struct McpProcess {
     pub(crate) child: Child,
     pub(crate) stdin: ChildStdin,
@@ -37,65 +49,71 @@ impl Drop for McpProcess {
         let _ = self.child.wait();
     }
 }
-pub(crate) fn unique_temp_root(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join(TEMP_TEST_ROOT)
-        .join(format!("{label}-{}-{nanos}-{sequence}", std::process::id()))
+
+pub(crate) fn hermetic_env() -> HermeticEnv {
+    let env = NbTestEnv::builder()
+        .notebook(TEST_NOTEBOOK)
+        .build_hermetic()
+        .expect("hermetic fixture initialization");
+    HermeticEnv { env }
 }
 
-pub(crate) fn shim_env() -> ShimEnv {
-    let root = unique_temp_root("mcp-stdio");
-    let parent = root.parent().unwrap();
-    fs::create_dir_all(parent).unwrap();
-    fs::create_dir_all(&root).unwrap();
-    fs::create_dir_all(root.join("notebooks").join(TEST_NOTEBOOK)).unwrap();
-    fs::create_dir_all(root.join("notebooks").join("other-team")).unwrap();
-    // Native nb-api reads (status since 0.4.5) resolve the notebook
-    // root from NB_DIR and require a real git notebook dir, so the
-    // fakes must be git-initialized like real `nb` notebooks are.
-    for notebook in [TEST_NOTEBOOK, "other-team"] {
-        let dir = root.join("notebooks").join(notebook);
-        let init = std::process::Command::new("git")
-            .arg("init")
-            .arg("--quiet")
-            .arg(&dir)
-            .output()
-            .unwrap();
-        assert!(init.status.success(), "git init failed: {init:?}");
-    }
-    let shim_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(SHIM_DIR);
-    let inherited_path = std::env::var("PATH").unwrap_or_default();
-    let path = format!("{}:{inherited_path}", shim_dir.display());
-    ShimEnv { root, path }
-}
-
-pub(crate) fn start_server(shim: &ShimEnv) -> McpProcess {
-    start_server_with_args(shim, &[])
+pub(crate) fn start_server(env: &HermeticEnv) -> McpProcess {
+    start_server_with_args(env, &[])
 }
 
 pub(crate) fn start_server_with_args(
-    shim: &ShimEnv,
+    env: &HermeticEnv,
     extra_args: &[&str],
 ) -> McpProcess {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nb-mcp"))
-        .arg("--notebook")
-        .arg(TEST_NOTEBOOK)
-        .arg("--no-commit-signing")
-        .arg("--no-create-notebook")
-        .args(extra_args)
-        .env("NB_SHIM_ROOT", &shim.root)
-        .env("NB_DIR", shim.root.join("notebooks"))
-        .env("PATH", &shim.path)
+    start_server_inner(env, extra_args, &[], false)
+}
+
+/// Like `start_server_with_args` but with automatic notebook
+/// creation enabled (creation-gated scenarios: LFS initialize).
+pub(crate) fn start_server_allow_create(
+    env: &HermeticEnv,
+    extra_args: &[&str],
+) -> McpProcess {
+    start_server_inner(env, extra_args, &[], true)
+}
+
+/// Spawn with additional environment variables (policy env vars
+/// such as `NB_MCP_ALLOW_NETWORK`).
+pub(crate) fn start_server_with_env(
+    env: &HermeticEnv,
+    extra_args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> McpProcess {
+    start_server_inner(env, extra_args, extra_env, false)
+}
+
+fn start_server_inner(
+    env: &HermeticEnv,
+    extra_args: &[&str],
+    extra_env: &[(&str, &str)],
+    allow_create: bool,
+) -> McpProcess {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nb-mcp"));
+    cmd.arg("--notebook").arg(TEST_NOTEBOOK);
+    if !allow_create {
+        cmd.arg("--no-create-notebook");
+    }
+    cmd.args(extra_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    env.env.configure_std(&mut cmd);
+    // Scrub ambient MCP policy input: the fixture scrubs notebook
+    // and git inputs, not MCP policy env vars. Cases that exercise
+    // a policy env var pass it explicitly via extra_env.
+    for key in MCP_POLICY_ENV_VARS {
+        cmd.env_remove(key);
+    }
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().unwrap();
     let stdin = child.stdin.take().unwrap();
     let stdout = BufReader::new(child.stdout.take().unwrap());
     let mut process = McpProcess {
@@ -228,21 +246,19 @@ pub(crate) fn is_rejection(response: &Value) -> bool {
     is_tool_error(response) || is_protocol_error(response)
 }
 
-// Dispatch and validation regressions (never reach a notebook).
-
-pub(crate) fn assert_passthrough_exact(
+pub(crate) fn assert_exact_text(
     surface: &str,
     response: &Value,
     expected: &str,
 ) {
     assert!(
         !is_rejection(response),
-        "[{surface}] should pass through shim output, got: {response}"
+        "[{surface}] should succeed, got: {response}"
     );
     let output = tool_text(response);
     assert_eq!(
         output, expected,
-        "[{surface}] should pass the exact shim output through (including trailing newline); got: {output:?}"
+        "[{surface}] should render exact text; got: {output:?}"
     );
 }
 
@@ -254,24 +270,3 @@ pub(crate) fn help_description(
     let help = tool_json(&response);
     help["description"].as_str().unwrap_or_default().to_string()
 }
-
-// Empty-list passthrough: the MCP layer must pass `list` and `folders`
-// output through verbatim. Sanitization of `nb` native CLI hint blocks
-// is the responsibility of `nb-api`, exercised at the API layer.
-
-// `tests/support/nb` echoes `<verb> ${notebook}\n` (echo appends a
-// trailing newline) for `list` and `folders`. The MCP layer must pass
-// the bytes through unchanged on every surface. Asserts use the exact
-// shim output, not `starts_with`, so appended, truncated, or
-// reformatted output fails the regression.
-// Empty-list passthrough: the MCP layer must pass `list` and `folders`
-// output through verbatim. Sanitization of `nb` native CLI hint blocks
-// is the responsibility of `nb-api`, exercised at the API layer.
-
-// `tests/support/nb` echoes `<verb> ${notebook}\n` (echo appends a
-// trailing newline) for `list` and `folders`. The MCP layer must pass
-// the bytes through unchanged on every surface. Asserts use the exact
-// shim output, not `starts_with`, so appended, truncated, or
-// reformatted output fails the regression.
-pub(crate) const EXPECTED_LIST: &str = "listed mcp-stdio-testbook\n";
-pub(crate) const EXPECTED_FOLDERS: &str = "folders mcp-stdio-testbook\n";

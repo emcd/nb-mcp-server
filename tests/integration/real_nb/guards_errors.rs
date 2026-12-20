@@ -398,6 +398,7 @@ fn tasks_recursive_selects_scope() {
         json!({
             "folder": "deep",
             "title": "Scoped Todo",
+            "tasks": ["Scoped Task Item"],
             "notebook": env.notebook(),
         }),
     );
@@ -417,7 +418,7 @@ fn tasks_recursive_selects_scope() {
         "folder-only tasks should succeed; got: {flat}"
     );
     assert!(
-        !RealNbServer::error_text(&flat).contains("Scoped Todo"),
+        !RealNbServer::error_text(&flat).contains("Scoped Task Item"),
         "folder-only scope must not enumerate subfolder todos; got: {flat}"
     );
 
@@ -430,9 +431,14 @@ fn tasks_recursive_selects_scope() {
         Some(false),
         "recursive tasks should succeed; got: {recursive}"
     );
+    let recursive_text = RealNbServer::error_text(&recursive);
     assert!(
-        RealNbServer::error_text(&recursive).contains("Scoped Todo"),
-        "recursive scope must enumerate subfolder todos; got: {recursive}"
+        recursive_text.contains("Scoped Task Item"),
+        "recursive scope must enumerate subfolder todo items; got: {recursive_text}"
+    );
+    assert!(
+        recursive_text.contains("#task-1") && recursive_text.contains("open"),
+        "detailed task line should carry #task selector and state; got: {recursive_text}"
     );
 }
 

@@ -5,6 +5,65 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.0] - 2026-12-20
+
+### Changed (BREAKING)
+
+- Raised the `nb-api` floor to `0.5.4`. Listing tools now render
+  server-owned typed lines instead of upstream display text:
+  `list`, `search`, and `folders` emit `selector | path | kind |
+  #id` per entry (numeric segment omitted when unindexed) with
+  `[]` for empty scopes; `notebooks` emits names only, one per
+  line, with the server-resolved default annotated `(default)`;
+  and `tasks` renders detailed per-item lines (text + state,
+  `#task-<n>` selector) with `0 tasks.` empty signals. A missing
+  notebook is a typed error, distinct from an empty scope.
+- `search` queries are now regular expressions (case-insensitive,
+  mirroring `nb search`); invalid patterns and compiled-size
+  overflow refuse typed with no partial results. Plain literal
+  substrings keep matching, and `search_note_lines` stays literal.
+- **Removed `--no-commit-signing`.** Signing is now opt-out policy:
+  pass `--allow-commit-signing` (or `NB_MCP_ALLOW_COMMIT_SIGNING`)
+  to defer to your untouched git configuration; the default
+  preserves library checkpoint suppression byte-identically (stale
+  fleet configs carrying the retired flag are ignored, so they keep
+  working). The server no longer writes signing configuration to
+  notebook repositories in either mode, and signing settings
+  previously mutated by the retired flag are left untouched, not
+  reverted — owners should review per-repo `commit.gpgsign` /
+  `tag.gpgsign` settings.
+- `import` follows the new admission contract: local files import
+  verbatim (`convert` now applies to URL sources only, as in `nb`);
+  URL sources require `--allow-network` and trusted-URL deployment
+  (see below); non-textual files admit only when LFS-backed or
+  `--allow-nontextual-without-lfs` is set; all imports cap at
+  10 MiB (textual local imports included — over-cap sources refuse
+  before creating anything); taken destinations fail hard with no
+  auto-suffix; binary outcomes omit the `fingerprint` field.
+- Store selection: `--nbrc-mode` (`ignore|parse|evaluate`, default
+  `parse`) now decides rc handling. The rc file is consulted before
+  `NB_DIR` under `parse`/`evaluate` (an rc `NB_DIR` assignment
+  wins), so `NB_DIR`-always-wins is gone; missing/invalid mode
+  values reject startup instead of silently defaulting.
+
+### Added
+
+- `--allow-network` / `NB_MCP_ALLOW_NETWORK`: opt-in URL import
+  fetches (`access_network`, default off). `--allow-network` is
+  feature consent only, not a destination policy: deployments must
+  restrict URL selection to trusted sources or enforce destination
+  policy on every connection (including redirects and DNS)
+  themselves.
+- `--initialize-lfs` / `NB_MCP_INITIALIZE_LFS` and
+  `--allow-nontextual-without-lfs` /
+  `NB_MCP_ALLOW_NONTEXTUAL_WITHOUT_LFS`, propagated to the
+  upstream LFS admission switches (both default off).
+- Tool dispatch is serialized behind one lock held for the whole
+  call on both surfaces, carrying the upstream conversion host
+  contracts (converter spawn windows never overlap other launches;
+  conversion stays serialized through observable return across
+  client cancellation).
+
 ## [0.17.0] - 2026-12-05
 
 ### Added

@@ -6,18 +6,11 @@ use super::harness::*;
 
 #[test]
 fn first_class_status_works() {
-    let shim = shim_env();
+    let env = hermetic_env();
     // Native status reports porcelain dirt; a clean tree yields empty
     // output, so plant an untracked file and expect it reported.
-    fs::write(
-        shim.root
-            .join("notebooks")
-            .join(TEST_NOTEBOOK)
-            .join("status-probe.md"),
-        "probe\n",
-    )
-    .unwrap();
-    let mut server = start_server(&shim);
+    fs::write(env.notebook_dir().join("status-probe.md"), "probe\n").unwrap();
+    let mut server = start_server(&env);
     let response = server.call_first_class("status", json!({}));
     assert!(!is_tool_error(&response), "response: {response}");
     assert!(tool_text(&response).contains("status-probe.md"));
@@ -25,44 +18,76 @@ fn first_class_status_works() {
 
 #[test]
 fn first_class_notebooks_works() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_first_class("notebooks", json!({}));
     assert!(!is_tool_error(&response), "response: {response}");
-    assert!(tool_text(&response).contains("notebooks"));
+    let text = tool_text(&response);
+    assert!(
+        text.contains(TEST_NOTEBOOK),
+        "notebooks should name the fixture notebook; got: {text}"
+    );
+    assert!(
+        text.contains("(default)"),
+        "server-resolved default should be annotated; got: {text}"
+    );
 }
 
 #[test]
 fn first_class_tasks_non_recursive_works() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response =
         server.call_first_class("tasks", json!({"recursive": false}));
     assert!(!is_tool_error(&response), "response: {response}");
-    assert!(tool_text(&response).contains("tasks"));
+    assert_eq!(tool_text(&response), "0 tasks.");
 }
 
 #[test]
 fn first_class_todos_empty_works() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_first_class("todos", json!({}));
     assert!(!is_tool_error(&response), "response: {response}");
 }
 
 #[test]
 fn first_class_folders_works() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_first_class("folders", json!({}));
     assert!(!is_tool_error(&response), "response: {response}");
-    assert!(tool_text(&response).contains("folders"));
+    assert_eq!(tool_text(&response), "[]");
+}
+
+#[test]
+fn per_command_notebook_never_overrides_store() {
+    // A notebook existing only in a *different* store must not be
+    // reachable by naming it: the notebook argument selects a name
+    // within the server's store, never the store itself.
+    let other = nb_api::testing::NbTestEnv::builder()
+        .notebook("other-store-only")
+        .build_hermetic()
+        .expect("second hermetic store");
+    let env = hermetic_env();
+    let mut server = start_server(&env);
+    let response = server
+        .call_first_class("list", json!({"notebook": "other-store-only"}));
+    assert!(is_tool_error(&response), "response: {response}");
+    assert!(
+        !env.env.nb_dir().join("other-store-only").exists(),
+        "named notebook must not be created in the server store"
+    );
+    assert!(
+        other.nb_dir().join("other-store-only").is_dir(),
+        "sanity: notebook exists in the other store"
+    );
 }
 
 #[test]
 fn first_class_tasks_status_schema_is_plain_type() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.list_tools();
     let tools = response["result"]["tools"].as_array().unwrap();
     for tool_name in ["tasks", "todos"] {
@@ -100,8 +125,8 @@ fn first_class_tasks_status_schema_is_plain_type() {
 
 #[test]
 fn cross_surface_status_equivalence() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     // Read-only: both should return status output
     let multiplexed = server.call_nb("nb.status", json!({}));
     let first_class = server.call_first_class("status", json!({}));
@@ -112,8 +137,8 @@ fn cross_surface_status_equivalence() {
 
 #[test]
 fn cross_surface_list_equivalence() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     // Read-only: both should return list output
     let multiplexed = server.call_nb("nb.list", json!({}));
     let first_class = server.call_first_class("list", json!({}));
@@ -126,8 +151,8 @@ fn cross_surface_list_equivalence() {
 
 #[test]
 fn nb_edit_subcommand_is_rejected_with_recovery_guidance() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_nb(
         "nb.edit",
         json!({
@@ -158,8 +183,8 @@ fn nb_edit_subcommand_is_rejected_with_recovery_guidance() {
 
 #[test]
 fn direct_only_tools_have_no_multiplexed_alias() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     for tool in [
         "replace_note_body",
         "edit_note_substring",
@@ -184,42 +209,58 @@ fn direct_only_tools_have_no_multiplexed_alias() {
 }
 
 #[test]
-fn first_class_list_passes_exact_shim_output() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
-    let response = server.call_first_class("list", json!({}));
-    assert_passthrough_exact("first-class list", &response, EXPECTED_LIST);
+fn list_renders_typed_entries_on_both_surfaces() {
+    let env = hermetic_env();
+    // Plant an unindexed file: list rendering must omit the
+    // numeric segment gracefully (no `#0`, no trailing separator).
+    fs::write(env.notebook_dir().join("probe.md"), "# Probe\n\nbody\n")
+        .unwrap();
+    let mut server = start_server(&env);
+    let expected = format!("{TEST_NOTEBOOK}:probe.md | probe.md | note");
+    let first_class = server.call_first_class("list", json!({}));
+    assert_exact_text("first-class list", &first_class, &expected);
+    let multiplexed = server.call_nb("nb.list", json!({}));
+    assert_exact_text("multiplexed nb.list", &multiplexed, &expected);
 }
 
 #[test]
-fn multiplexed_list_passes_exact_shim_output() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
-    let response = server.call_nb("nb.list", json!({}));
-    assert_passthrough_exact("multiplexed nb.list", &response, EXPECTED_LIST);
+fn list_empty_scope_renders_empty_signal_on_both_surfaces() {
+    let env = hermetic_env();
+    let mut server = start_server(&env);
+    let first_class = server.call_first_class("list", json!({}));
+    assert_exact_text("first-class list", &first_class, "[]");
+    let multiplexed = server.call_nb("nb.list", json!({}));
+    assert_exact_text("multiplexed nb.list", &multiplexed, "[]");
 }
 
 #[test]
-fn first_class_folders_passes_exact_shim_output() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
-    let response = server.call_first_class("folders", json!({}));
-    assert_passthrough_exact(
-        "first-class folders",
-        &response,
-        EXPECTED_FOLDERS,
+fn folders_render_typed_entries_on_both_surfaces() {
+    let env = hermetic_env();
+    fs::create_dir(env.notebook_dir().join("probe-folder")).unwrap();
+    let mut server = start_server(&env);
+    let expected =
+        format!("{TEST_NOTEBOOK}:probe-folder | probe-folder | folder");
+    let first_class = server.call_first_class("folders", json!({}));
+    assert_exact_text("first-class folders", &first_class, &expected);
+    let multiplexed = server.call_nb("nb.folders", json!({}));
+    assert_exact_text("multiplexed nb.folders", &multiplexed, &expected);
+}
+
+#[test]
+fn missing_notebook_listing_is_typed_error_not_empty_signal() {
+    let env = hermetic_env();
+    let mut server = start_server(&env);
+    let response = server
+        .call_first_class("list", json!({"notebook": "no-such-notebook"}));
+    assert!(is_tool_error(&response), "response: {response}");
+    let text = tool_text(&response);
+    assert!(
+        text.contains("no-such-notebook"),
+        "typed missing-notebook error should name the notebook; got: {text}"
     );
-}
-
-#[test]
-fn multiplexed_folders_passes_exact_shim_output() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
-    let response = server.call_nb("nb.folders", json!({}));
-    assert_passthrough_exact(
-        "multiplexed nb.folders",
-        &response,
-        EXPECTED_FOLDERS,
+    assert!(
+        !env.env.nb_dir().join("no-such-notebook").exists(),
+        "read of a missing notebook must create nothing"
     );
 }
 
@@ -228,8 +269,8 @@ fn multiplexed_folders_passes_exact_shim_output() {
 
 #[test]
 fn help_add_todo_descriptions_name_note_todo_kinds() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     for query in ["nb.add", "add"] {
         let description = help_description(&mut server, query);
         assert!(

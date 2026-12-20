@@ -33,7 +33,9 @@ pub(crate) fn help_tool(
                 "notebook must be a bare notebook name without ':' or '/'. folder must be a folder path without a notebook qualifier.",
                 "Existing-item commands may accept copied id/selector values like notebook:folder/id, but reject conflicts with the notebook field.",
                 "Returned ids such as coordination/mcp/1 or notebook:coordination/mcp/1 are nb selectors, not filesystem paths in the current repository.",
-                "nb.search takes queries[] (required, non-empty), plus mode: any (default OR) or all (AND).",
+                "nb.search takes queries[] (required, non-empty; each query is a case-insensitive regular expression), plus mode: any (default OR) or all (AND). Invalid patterns fail typed with no partial results.",
+                "nb.list, nb.search, and nb.folders render one line per entry (selector | path | kind | #id; id omitted when unindexed) and [] for empty scopes.",
+                "nb.import: local files import verbatim (convert ignored); http(s) URLs require the server --allow-network flag (trusted URLs only) and convert requests HTML-to-Markdown conversion. Non-textual imports need LFS backing or --allow-nontextual-without-lfs; all imports cap at 10 MiB.",
                 "nb.todo requires title; optional description (alias content) maps to nb --description; optional tasks[] creates checklist items via repeated --task flags.",
                 "Compatibility aliases: note commands selector->id, nb.todo content->description, nb.folders folder->parent, nb.mkdir folder->path.",
                 "nb.tasks lists checklist items within todos, recursively by default; pass recursive:false to limit to the selected folder. nb.todos lists the todo containers themselves as summaries — use it, not nb.tasks, when you want the todos.",
@@ -50,8 +52,8 @@ pub(crate) fn help_tool(
                 {"command": "nb.show", "description": "Read a note's content (structured envelope)"},
                 {"command": "nb.delete", "description": "Delete a note or folder (recursive deletes folder subtrees)"},
                 {"command": "nb.move", "description": "Move or rename a note"},
-                {"command": "nb.list", "description": "List notes with optional filtering (todo state is [ ] / [x], not leading glyph icons)"},
-                {"command": "nb.search", "description": "Full-text search notes (queries[] + mode any|all)"},
+                {"command": "nb.list", "description": "List notes with optional filtering (one typed line per entry; [] when empty)"},
+                {"command": "nb.search", "description": "Full-text regex search notes (queries[] are patterns; mode any|all)"},
                 {"command": "nb.todo", "description": "Create a todo item (DocumentKind::Todo; use for checklists, not `add`)"},
                 {"command": "nb.do", "description": "Mark a todo as complete (optional task_number)"},
                 {"command": "nb.undo", "description": "Reopen a completed todo (optional task_number)"},
@@ -60,7 +62,7 @@ pub(crate) fn help_tool(
                 {"command": "nb.bookmark", "description": "Save a URL as a bookmark (folder required by default)"},
                 {"command": "nb.folders", "description": "List folders in notebook"},
                 {"command": "nb.mkdir", "description": "Create a folder"},
-                {"command": "nb.import", "description": "Import a file or URL into notebook (folder required by default)"},
+                {"command": "nb.import", "description": "Import a file or URL into notebook (folder required by default; URL needs --allow-network; convert applies to URLs only)"},
             ],
             "first_class_tools": [
                 {"tool": "status", "description": "Show current notebook and stats"},
@@ -79,7 +81,7 @@ pub(crate) fn help_tool(
                 {"tool": "bookmark", "description": "Save a URL as a bookmark (folder required by default)"},
                 {"tool": "folders", "description": "List folders in notebook"},
                 {"tool": "mkdir", "description": "Create a folder"},
-                {"tool": "import", "description": "Import a file or URL into notebook (folder required by default)"},
+                {"tool": "import", "description": "Import a file or URL into notebook (folder required by default; URL needs --allow-network; convert applies to URLs only)"},
                 {"tool": "replace_note_body", "description": "Replace the entire note body (fingerprint required, plain UTF-8 text)"},
                 {"tool": "edit_note_substring", "description": "Replace occurrences of a text pattern in the body (plain UTF-8)"},
                 {"tool": "edit_note_lines", "description": "Apply a batch of disjoint anchored line edits"},
@@ -120,12 +122,12 @@ pub(crate) fn help_tool(
         ),
         "nb.list" => command_help(
             "nb.list",
-            "List notes with optional filtering. Todo status is [ ] / [x] in titles; leading glyphs (for example ✔️) are item markers from nb.",
+            "List notes with optional filtering. One line per entry (selector | path | kind | #id; id omitted when unindexed); empty scopes return [].",
             json_schema_for::<ListArgs>(),
         ),
         "nb.search" => command_help(
             "nb.search",
-            "Full-text search notes (queries[] required; mode:any default OR, mode:all for AND)",
+            "Full-text search notes (queries[] required and interpreted as case-insensitive regular expressions; mode:any default OR, mode:all for AND; invalid patterns fail typed)",
             json_schema_for::<SearchArgs>(),
         ),
         "nb.todo" => command_help(
@@ -170,7 +172,7 @@ pub(crate) fn help_tool(
         ),
         "nb.import" => command_help(
             "nb.import",
-            "Import a file or URL into notebook. The folder field is required by default.",
+            "Import a file or URL into notebook. The folder field is required by default. URL sources require the server --allow-network flag and must come from trusted sources; convert requests HTML-to-Markdown conversion for URLs and is ignored for local files. Non-textual files need LFS backing or --allow-nontextual-without-lfs; all imports cap at 10 MiB.",
             json_schema_for::<ImportArgs>(),
         ),
         "nb.notebooks" => command_help(
@@ -211,12 +213,12 @@ pub(crate) fn help_tool(
         ),
         "list" => first_class_help(
             "list",
-            "List notes with optional filtering.",
+            "List notes with optional filtering. One line per entry (selector | path | kind | #id); empty scopes return [].",
             json_schema_for::<ListArgs>(),
         ),
         "search" => first_class_help(
             "search",
-            "Full-text search notes (queries[] required; mode: any default OR, mode: all for AND).",
+            "Full-text search notes (queries[] required, each a case-insensitive regular expression; mode: any default OR, mode: all for AND).",
             json_schema_for::<SearchArgs>(),
         ),
         "todo" => first_class_help(
@@ -261,7 +263,7 @@ pub(crate) fn help_tool(
         ),
         "import" => first_class_help(
             "import",
-            "Import a file or URL into notebook. The folder field is required by default.",
+            "Import a file or URL into notebook. The folder field is required by default. URL sources require the server --allow-network flag and must come from trusted sources; convert requests HTML-to-Markdown conversion for URLs and is ignored for local files. Non-textual files need LFS backing or --allow-nontextual-without-lfs; all imports cap at 10 MiB.",
             json_schema_for::<ImportArgs>(),
         ),
         "replace_note_body" => first_class_help(

@@ -35,6 +35,12 @@ See the [changelog](CHANGELOG.md) for release history and upgrade notes.
 
 Or download a prebuilt binary from [GitHub Releases](https://github.com/emcd/nb-mcp-server/releases).
 
+Tests: the default suites are hermetic (native fixtures, no `nb`
+binary needed). The real-`nb` suite is gated behind the `live-nb`
+feature (`cargo test --features live-nb`) and drives a real `nb`
+binary from `PATH` (override with `NB_API_TEST_NB`); project CI
+provisions a pinned `nb` for that lane.
+
 ### Build from Source
 
 ```bash
@@ -55,10 +61,11 @@ Or via CLI argument (takes precedence):
 ./target/release/nb-mcp --notebook myproject
 ```
 
-Disable commit and tag signing in the notebook repository:
+Defer commit signing to your own git configuration (by default the
+server suppresses signing on its automated commits):
 
 ```bash
-./target/release/nb-mcp --notebook myproject --no-commit-signing
+./target/release/nb-mcp --notebook myproject --allow-commit-signing
 ```
 
 Allow new notes at the notebook root instead of requiring a folder:
@@ -131,8 +138,8 @@ the backcompat surface for the retained commands.
 | `nb.show` | Read a note (structured envelope) | `id` (alias: `selector`) |
 | `nb.delete` | Delete a note | `id` (alias: `selector`) |
 | `nb.move` | Move or rename a note | `id` (alias: `selector`), `destination` |
-| `nb.list` | List notes | `folder`, `tags[]`, `limit` (`[ ]` / `[x]` indicate todo status; leading glyphs are item markers) |
-| `nb.search` | Full-text search | `queries[]` (required), `mode` (`any` default, `all`), `tags[]` |
+| `nb.list` | List notes | `folder`, `tags[]`, `limit` (one typed line per entry: `selector \| path \| kind \| #id`; `[]` when empty) |
+| `nb.search` | Full-text search | `queries[]` (required; each query is a case-insensitive regular expression), `mode` (`any` default, `all`), `tags[]` |
 
 ### Todos
 
@@ -141,7 +148,7 @@ the backcompat surface for the retained commands.
 | `nb.todo` | Create a todo | `folder` required by default, `title`, optional `description` (alias: `content`), optional `tasks[]`, `tags[]` |
 | `nb.do` | Mark complete | `id` (alias: `selector`), optional `task_number` |
 | `nb.undo` | Reopen | `id` (alias: `selector`), optional `task_number` |
-| `nb.tasks` | List checklist items within todos | optional `status` (`open` or `closed`), optional `recursive` (`true` default) — use `nb.todos` for the todo containers |
+| `nb.tasks` | List checklist items within todos | optional `status` (`open` or `closed`), optional `recursive` (`true` default); one detailed line per item (text + state, `#task-<n>` selector); `0 tasks.` when empty — use `nb.todos` for the todo containers |
 | `nb.todos` | List todo containers as summaries | optional `status` (`open`/`closed`; alias `state`; output state reads `open`/`done`), optional `recursive` (`true` default) |
 
 ### Organization
@@ -149,10 +156,10 @@ the backcompat surface for the retained commands.
 | Command | Description | Key Arguments |
 |---------|-------------|---------------|
 | `nb.bookmark` | Save a URL | `url`, `folder` required by default, `title`, `tags[]`, `comment` |
-| `nb.import` | Import file/URL | `source`, `folder` required by default, `filename`, `convert` |
-| `nb.folders` | List folders | `parent` |
+| `nb.import` | Import file/URL | `source`, `folder` required by default, `filename`, `convert` (URLs only; see Importing) |
+| `nb.folders` | List folders | `parent` (one typed line per folder; `[]` when empty) |
 | `nb.mkdir` | Create folder | `path` |
-| `nb.notebooks` | List notebooks only | (none) |
+| `nb.notebooks` | List notebooks only | (none; one name per line, server default annotated `(default)`) |
 | `nb.status` | Notebook info | (none) |
 
 ## Examples
@@ -211,6 +218,9 @@ surface enabled:
 - `edit_note_substring` — replace one or more occurrences of a plain-text
   `pattern` with `replacement`. `expected_count` must match the actual
   match count; an optional fingerprint guards against stale edits.
+  Known quirk: an `nth` occurrence beyond the match count currently
+  succeeds as a silent no-op (structural upstream behavior) — verify
+  the body changed when `n` may exceed the match count.
 - `edit_note_lines` — apply a batch of disjoint insert/delete/replace
   `edits` verified against line anchors from one original snapshot;
   `content` is bare text (no terminator bytes; the library appends the
@@ -255,8 +265,21 @@ example `show` on a folder) fail with guidance naming the right
 tool (`folders`/`list`); the server never silently re-routes `show`
 to another command.
 
+Listing tools (`list`, `search`, `folders`) render one text line per
+entry — `selector | path | kind | #numeric_id`, with the numeric
+segment omitted for unindexed files — and `[]` for an empty scope.
+A missing notebook is a typed error, distinct from an empty scope,
+and creates nothing. `notebooks` renders one name per line with the
+server-resolved default annotated `(default)`. `tasks` renders one
+detailed line per checklist item (selector with `#task-<n>`, path,
+item text, `open`/`closed` state, numeric id when indexed) and
+`0 tasks.` (or `0 open tasks.` / `0 closed tasks.` with a status
+filter) when empty; the per-entry snapshot fingerprint behind
+`tasks` is never a document fingerprint and is never accepted by
+the edit tools. `todos` remains the JSON container listing.
+
 Mutating tools (`add`, `todo`, `bookmark`, `mkdir`, `delete`, `move`,
-`do`, `undo`, and the body-aware tools) return a commit outcome:
+`do`, `undo`, `import`, and the body-aware tools) return a commit outcome:
 whether a commit was created, the before/after revision markers, and
 per-operation `path`/`selector`/`numeric_id`. Idempotent no-op
 mutations report that no commit was created. The `fingerprint` in a
@@ -283,6 +306,12 @@ internal type or variant names appear in tool responses. Common cases:
 - Dirty notebook worktree/index, busy notebook (retry later), and
   path problems: each names the cause and the next step (commit or
   clean the tree first; wait and retry; pick a different path).
+- Invalid search regex (or a pattern exceeding the compiled-size
+  budget, literals included): typed refusal with no partial results.
+  `search` queries are regexes; `search_note_lines` patterns stay
+  literal. Import fetch and conversion failures are sanitized
+  diagnostics (fixed categories only; no URL tokens or raw client
+  errors).
 
 ## Configuration
 
@@ -303,17 +332,35 @@ Use `--no-create-notebook` to disable automatic creation.
 
 ### Store Location
 
-Notebook storage lives under `NB_DIR` when set (explicit configuration
-always wins). When `NB_DIR` is unset, the server follows the `nb`
-convention: `~/.nbrc` (`$NBRC_PATH`) when it names a store, else
-`~/.nb`. A warning is logged only when the rc file is present but
-ambiguous; a missing rc file falls back silently.
+Store selection is controlled by `--nbrc-mode` (or
+`NB_MCP_NBRC_MODE`): `ignore`, `parse` (default), or `evaluate`.
+Missing or invalid mode values reject startup; they never silently
+select a mode. The rc file is `~/.nbrc` (override with `$NBRC_PATH`)
+and is re-read on every resolution — there is no caching, so rc
+edits take effect immediately.
 
-Note: this precedence is bug-compatible with `nb-api` 0.4.6 and
-differs from `nb` itself, which always evaluates `~/.nbrc` — a plain
-`NB_DIR` assignment there overrides an inherited `NB_DIR`. The next
-release will match `nb`: the rc file will always be evaluated,
-regardless of whether `NB_DIR` is set.
+- `parse` (default): the rc is parsed without execution (the same
+  precedence `nb` gets by sourcing it, minus the code execution).
+  An unconditional `NB_DIR` assignment in the rc wins over an
+  inherited `NB_DIR` (which acts only as the starting value). An
+  rc whose contents cannot be determined without execution warns
+  and falls back to the default store; an rc with no `NB_DIR`
+  mention falls back quietly; a missing rc falls through to
+  `NB_DIR`, else the default store (`~/.nb`).
+- `evaluate`: the rc is sourced exactly as `nb` itself sources it,
+  with the same missing/unreadable contract applied first.
+- `ignore`: the rc is never read (not even for existence); the
+  store is a nonempty `NB_DIR`, else the default store.
+
+In `parse` and `evaluate`, an unreadable or invalid-UTF-8 rc fails
+resolution with a typed error naming the rc path. A per-command
+`notebook` argument selects a notebook name *within* the resolved
+store; it never overrides the store.
+
+> **Sandbox note:** under `evaluate`, rc evaluation executes
+> caller-selected code in-process and can launch external commands,
+> exactly as `nb` does. Only source rc files from trusted sources
+> in that mode. The default `parse` mode never executes rc code.
 
 ### Logging
 
@@ -353,13 +400,88 @@ RUST_LOG=debug nb-mcp --notebook myproject
 
 ### Commit Signing
 
-Use `--no-commit-signing` to disable commit and tag signing in the notebook
-repository. The server updates the notebook repository's local Git config so
-signing prompts do not block MCP tool calls.
+Signing is opt-out policy. By default the server passes
+`--no-gpg-sign` on its automated commits, preserving suppression
+byte-identically. Pass `--allow-commit-signing` (or set
+`NB_MCP_ALLOW_COMMIT_SIGNING=true`) to defer to your untouched git
+configuration instead — git then signs exactly when your setup says
+so. The retired `--no-commit-signing` flag no longer exists (stale
+configs carrying it are ignored by the forward-compatibility
+catch-all). The server never writes signing configuration to
+repository git config in either mode; signing settings previously
+mutated by the retired flag are left as they are, not reverted.
+
+### Importing Files and URLs
+
+`import` (and `nb.import`) accept a local file path or an
+`http`/`https` URL and return the standard commit-outcome envelope.
+
+- **Local files** import verbatim — `convert` is ignored for them,
+  matching `nb` copy semantics. Symlinks follow to the opened
+  target (the link basename names the destination); directories
+  and special files refuse with guidance toward recursive import
+  outside MCP.
+- **URL sources** fetch only when the server was started with
+  `--allow-network` (or `NB_MCP_ALLOW_NETWORK=true`); otherwise the
+  call refuses before any network activity, naming the flag.
+  `--allow-network` is deployment consent to fetch, **not** a
+  destination policy: supported deployments either restrict URL
+  selection to trusted sources or enforce destination policy on
+  every actual connection — including redirects and DNS results —
+  outside the server. Fetches are bounded and failures are
+  sanitized diagnostics.
+- **`convert: true`** (URL sources only) converts fetched HTML to
+  Markdown via a guarded, sandboxed pandoc exec (pandoc 2.15+ on
+  `PATH`); the fetched body must be valid UTF-8, converted content
+  commits directly under the derived name, and failures surface as
+  sanitized categories (missing converter, spawn-blocked, failed,
+  timed out, oversized).
+- **Admission**: textual imports require a Text-classified
+  destination and valid UTF-8. Non-textual files are admitted only
+  when LFS-backed for the destination or when the server allows it
+  via `--allow-nontextual-without-lfs`
+  (`NB_MCP_ALLOW_NONTEXTUAL_WITHOUT_LFS`); `--initialize-lfs`
+  (`NB_MCP_INITIALIZE_LFS`) additionally initializes LFS in
+  *newly created* notebooks (existing notebooks are never
+  retro-fitted, and opted-in creation without `git-lfs` refuses
+  typed, creating nothing). All imports (textual included) cap at
+  10 MiB; over-cap sources refuse before creating anything.
+  Binary outcomes omit the `fingerprint` field. A taken destination
+  fails hard (`PathCollision`, never auto-suffixed): existing notes
+  and history stay unchanged, though a notebook created by the
+  ensure step may remain.
+
+### Conversion Host Contracts
+
+Within the running server, tool dispatch is serialized behind one
+lock held for the whole call on both surfaces, so no subprocess
+launch made through this server's dispatch paths (git, rc
+evaluation, or converter spawn) overlaps a converter spawn window.
+Conversion calls run shielded through observable return, including
+client cancellation; the serialization guarantee covers the spawn
+window only and does not by itself prove child retirement
+(exclusive reaping remains a process invariant until actual
+retirement). The lock coordinates launches issued by this server;
+it cannot observe or prevent unrelated code elsewhere in a host
+process from launching children.
+
+Conversion additionally requires host conditions the library
+cannot detect at runtime: the host process must not reap foreign
+children (no wildcard `waitpid(-1)`, no `SIGCHLD`
+ignore/`SA_NOCLDWAIT`), must not register incompatible
+`pthread_atfork` handlers, and must not retain forked workers
+holding inherited descriptors during conversion. Hosts violating
+these conditions are unsupported for conversion (documented
+unsupported configurations, not a runtime refusal — there is no
+host-contract detector). Separately, the converter itself refuses
+typed (`spawn_failed`) on platforms without a qualified direct
+launch; on Windows the serialization guarantee rests on there
+being no overlapping inherit-sensitive windows across library
+calls, which the server lock provides for its own dispatch paths.
 
 ## Related Projects
 
-- [nb-api](https://github.com/emcd/nb-api) — Typed Rust interface to the `nb` CLI. Published on [crates.io](https://crates.io/crates/nb-api). This MCP server depends on `nb-api` for all note-taking primitives; the body-aware editing surface, typed errors, structured results, and sanitized empty listings all come from `nb-api 0.4`.
+- [nb-api](https://github.com/emcd/nb-api) — Typed Rust interface to the `nb` CLI. Published on [crates.io](https://crates.io/crates/nb-api). This MCP server depends on `nb-api` for all note-taking primitives; the body-aware editing surface, typed errors, structured results, and sanitized empty listings all come from `nb-api 0.5`.
 
 ## Contributing
 

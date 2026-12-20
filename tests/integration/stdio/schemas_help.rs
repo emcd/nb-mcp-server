@@ -4,8 +4,8 @@ use super::harness::*;
 
 #[test]
 fn help_tool_describes_routing_rules() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_help("nb");
     let help = tool_json(&response);
     let hints = help["shape_hints"].as_array().unwrap();
@@ -25,18 +25,19 @@ fn help_tool_describes_routing_rules() {
 
 #[test]
 fn first_class_search_accepts_array_queries() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server
         .call_first_class("search", json!({"queries": ["test", "search"]}));
     assert!(!is_tool_error(&response), "response: {response}");
-    assert!(tool_text(&response).contains("searched"));
+    // Empty notebook: owned empty signal, not an error.
+    assert_eq!(tool_text(&response), "[]");
 }
 
 #[test]
 fn first_class_search_requires_non_empty_queries() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_first_class("search", json!({"queries": []}));
     assert!(is_tool_error(&response), "response: {response}");
     assert!(tool_text(&response).contains("non-empty array"));
@@ -44,24 +45,23 @@ fn first_class_search_requires_non_empty_queries() {
 
 #[test]
 fn first_class_list_accepts_array_tags() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_first_class(
         "list",
         json!({
-            "folder": "procedures",
             "tags": ["tag1"]
         }),
     );
     assert!(!is_tool_error(&response), "response: {response}");
-    // Should list notes (may be empty but no error).
-    assert!(tool_text(&response).contains("listed"));
+    // No tagged notes: owned empty signal, not an error.
+    assert_eq!(tool_text(&response), "[]");
 }
 
 #[test]
 fn first_class_search_rejects_unknown_args() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_first_class(
         "search",
         json!({"queries": ["test"], "unknown_field": "value"}),
@@ -79,8 +79,8 @@ fn first_class_search_rejects_unknown_args() {
 
 #[test]
 fn first_class_add_requires_folder_by_default() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_first_class(
         "add",
         json!({"title": "No folder", "content": "Should fail."}),
@@ -91,8 +91,8 @@ fn first_class_add_requires_folder_by_default() {
 
 #[test]
 fn help_tool_describes_first_class_tools() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_help("nb");
     let help = tool_json(&response);
     let first_class = help["first_class_tools"].as_array().unwrap();
@@ -137,8 +137,8 @@ fn help_tool_describes_first_class_tools() {
 
 #[test]
 fn help_tool_provides_first_class_tool_schemas() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     for tool in [
         "add",
         "search",
@@ -173,8 +173,8 @@ fn help_tool_provides_first_class_tool_schemas() {
 
 #[test]
 fn tools_list_exposes_first_class_tools() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.list_tools();
     let tools = response["result"]["tools"].as_array().unwrap();
     let tool_names: Vec<&str> =
@@ -218,8 +218,8 @@ fn tools_list_exposes_first_class_tools() {
 
 #[test]
 fn tools_list_first_class_schemas_have_array_fields() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.list_tools();
     let tools = response["result"]["tools"].as_array().unwrap();
 
@@ -265,8 +265,8 @@ fn tools_list_first_class_schemas_have_array_fields() {
 
 #[test]
 fn tools_list_optional_scalars_are_plain_types_not_nullable_unions() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.list_tools();
     let tools = response["result"]["tools"].as_array().unwrap();
 

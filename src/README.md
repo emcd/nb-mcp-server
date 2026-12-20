@@ -150,6 +150,36 @@ search-to-edit workflows. `show_note_lines` declares document-level `eol`
   `revision_id`, `pre_revision`, per-op `path`/`selector`/`numeric_id`/
   `noop`/`fingerprint`) rather than raw `nb` stdout.
 
+## Listings and Import
+
+- `notebooks`, `list`, `search`, and `folders` render typed
+  `ListEntry` values as one text line per entry (`selector | path |
+  kind | #id`, numeric segment omitted when unindexed); empty
+  scopes render the server-owned `[]` signal. A missing notebook is
+  a typed error distinct from an empty scope and creates nothing.
+  `notebooks` renders names only, one per line, with the
+  server-resolved default annotated `(default)`.
+- `tasks` renders detailed `TaskEntry` lines (selector with
+  `#task-<n>`, path, text, open/closed state) with owned empty
+  signals (`0 tasks.`, `0 open tasks.`, `0 closed tasks.`). The
+  snapshot fingerprint is never rendered as a document fingerprint
+  and never accepted by edit paths.
+- `search` queries are regular expressions (notes search passes
+  Regex + case-insensitive, mirroring `nb search`); line search
+  stays literal + case-sensitive. Invalid patterns and
+  compiled-size overflow (either syntax, literals included) refuse
+  typed `InvalidSearchPattern` with no partial results.
+- `import` returns the commit-outcome envelope. `convert` threads
+  to URL import only (local files ignore it, `nb` parity); URLs
+  fetch only behind the server `--allow-network` opt-in and must
+  come from trusted sources or per-connection destination policy
+  enforced by the deployment. Non-textual admission rides LFS
+  backing or `--allow-nontextual-without-lfs` (10 MiB cap either
+  way; binary outcomes omit `fingerprint`); textual local imports
+  are also capped at 10 MiB. Dispatch is serialized behind one
+  lock for the host conversion contracts (see the exported
+  server-cli requirements).
+
 ## Typed Error Translation
 
 `nb-api 0.4` typed failures are translated identically across the

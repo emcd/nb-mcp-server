@@ -1,13 +1,11 @@
-use std::fs;
-
 use serde_json::{Value, json};
 
 use super::harness::*;
 
 #[test]
 fn nb_tool_rejects_non_object_args_payloads() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     for args in [
         json!("{\"value\":\"ok\"}"),
         json!(["ok"]),
@@ -22,8 +20,8 @@ fn nb_tool_rejects_non_object_args_payloads() {
 
 #[test]
 fn nb_tool_defaults_null_and_empty_args_objects() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     for args in [Value::Null, json!({})] {
         let response = server.call_nb("nb.status", args);
         assert!(!is_tool_error(&response), "response: {response}");
@@ -32,8 +30,8 @@ fn nb_tool_defaults_null_and_empty_args_objects() {
 
 #[test]
 fn nb_tool_rejects_unknown_command_args() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let add_response = server.call_nb(
         "nb.add",
         json!({
@@ -55,26 +53,28 @@ fn nb_tool_rejects_unknown_command_args() {
 
 #[test]
 fn nb_tool_reports_folder_required_before_running_nb() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let response = server.call_nb(
         "nb.add",
         json!({"title": "No Folder", "content": "Should fail."}),
     );
     assert!(is_tool_error(&response), "response: {response}");
     assert!(tool_text(&response).contains("require `folder`"));
-    let calls =
-        fs::read_to_string(shim.root.join("calls.log")).unwrap_or_default();
+    // Nothing was written: the notebook still holds no notes.
+    let listed = server.call_nb("nb.list", json!({}));
+    assert!(!is_tool_error(&listed), "list response: {listed}");
     assert!(
-        !calls.lines().any(|line| line.contains("add")),
-        "folder-required must be reported before invoking nb; calls: {calls}"
+        tool_text(&listed).contains("[]"),
+        "folder-required refusal must not create a note; got: {}",
+        tool_text(&listed)
     );
 }
 
 #[test]
 fn nb_tool_rejects_selector_like_routing_fields() {
-    let shim = shim_env();
-    let mut server = start_server(&shim);
+    let env = hermetic_env();
+    let mut server = start_server(&env);
     let invalid_notebook = server.call_nb(
         "nb.add",
         json!({

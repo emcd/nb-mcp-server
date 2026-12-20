@@ -2,5 +2,8 @@
 
 mod dispatch;
 mod harness;
+mod host_contract;
 mod reads_parity;
 mod schemas_help;
+mod search_import;
+mod show_pinning;

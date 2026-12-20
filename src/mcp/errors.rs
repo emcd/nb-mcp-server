@@ -4,8 +4,8 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use serde::Serialize;
 
 use crate::nb::{
-    CommitOutcome, EntityKind, Fingerprint, KindSet, NbError, ShowNote,
-    TodoSummary,
+    CommitOutcome, EntityKind, Fingerprint, KindSet, ListEntry, NbError,
+    ShowNote, TaskEntry, TaskStatus, TodoSummary,
 };
 
 use super::envelopes::ShowEnvelope;
@@ -187,6 +187,152 @@ pub(crate) fn todos_result(
                 .map(|m| format!(" Detected {m}."))
                 .unwrap_or_default()
         ))]),
+        Err(err) => CallToolResult::error(vec![ContentBlock::text(
+            present_nb_error(&err),
+        )]),
+    }
+}
+
+fn entity_kind_label(kind: &EntityKind) -> String {
+    match kind {
+        EntityKind::Note => "note".to_string(),
+        EntityKind::Todo => "todo".to_string(),
+        EntityKind::Bookmark => "bookmark".to_string(),
+        EntityKind::Folder => "folder".to_string(),
+        EntityKind::Other { reason } => format!("other:{reason}"),
+        _ => "other".to_string(),
+    }
+}
+
+/// Render typed list entries as one text line per entry:
+/// `selector | path | kind | #id` (the numeric id segment is
+/// omitted when the entry is not indexed).
+fn render_list_entries(entries: &[ListEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| {
+            let mut line = format!(
+                "{} | {} | {}",
+                entry.selector,
+                entry.path,
+                entity_kind_label(&entry.kind)
+            );
+            if let Some(numeric_id) = entry.numeric_id {
+                line.push_str(&format!(" | #{numeric_id}"));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Present a `Result<Vec<ListEntry>, NbError>` (list/search/folders)
+/// as text lines. Empty scopes render the owned `[]` signal;
+/// missing notebooks surface as the typed upstream error instead.
+pub(crate) fn entries_result(
+    result: Result<Vec<ListEntry>, NbError>,
+) -> CallToolResult {
+    match result {
+        Ok(entries) if entries.is_empty() => {
+            CallToolResult::success(vec![ContentBlock::text("[]")])
+        },
+        Ok(entries) => CallToolResult::success(vec![ContentBlock::text(
+            render_list_entries(&entries),
+        )]),
+        Err(err) => CallToolResult::error(vec![ContentBlock::text(
+            present_nb_error(&err),
+        )]),
+    }
+}
+
+/// Render detailed task entries: `selector | path | text |
+/// open|closed | #id` (numeric segment omitted when unindexed).
+/// The upstream snapshot fingerprint is never rendered here.
+fn render_task_entries(entries: &[TaskEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| {
+            let state = match entry.state {
+                TaskStatus::Open => "open",
+                TaskStatus::Closed => "closed",
+            };
+            let mut line = format!(
+                "{} | {} | {} | {}",
+                entry.selector, entry.path, entry.text, state
+            );
+            if let Some(numeric_id) = entry.numeric_id {
+                line.push_str(&format!(" | #{numeric_id}"));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Present a `Result<Vec<TaskEntry>, NbError>` (tasks) as text
+/// lines, with the owned empty signals (`0 tasks.`, `0 open
+/// tasks.`, `0 closed tasks.`) preserved per status filter.
+pub(crate) fn tasks_result(
+    result: Result<Vec<TaskEntry>, NbError>,
+    status: Option<TaskStatus>,
+) -> CallToolResult {
+    match result {
+        Ok(entries) if entries.is_empty() => {
+            let signal = match status {
+                Some(TaskStatus::Open) => "0 open tasks.",
+                Some(TaskStatus::Closed) => "0 closed tasks.",
+                None => "0 tasks.",
+            };
+            CallToolResult::success(vec![ContentBlock::text(signal)])
+        },
+        Ok(entries) => CallToolResult::success(vec![ContentBlock::text(
+            render_task_entries(&entries),
+        )]),
+        Err(NbError::NonUtf8 {
+            selector,
+            path,
+            kind,
+            mime_hint,
+        }) => CallToolResult::error(vec![ContentBlock::text(format!(
+            "Task listing failed: container `{path}` ({kind}) is not valid \
+             UTF-8, so its checklist items cannot be reported.{}\n\
+             Hint: convert or remove the unreadable container, or inspect \
+             its raw bytes outside MCP with `nb show {selector} \
+             --print --no-color`.",
+            mime_hint
+                .as_deref()
+                .map(|m| format!(" Detected {m}."))
+                .unwrap_or_default()
+        ))]),
+        Err(err) => CallToolResult::error(vec![ContentBlock::text(
+            present_nb_error(&err),
+        )]),
+    }
+}
+
+/// Present notebook names (one per line; the server-resolved
+/// default annotated `(default)`). Empty stores render `[]`.
+pub(crate) fn notebooks_result(
+    result: Result<Vec<String>, NbError>,
+    default_notebook: Option<&str>,
+) -> CallToolResult {
+    match result {
+        Ok(names) if names.is_empty() => {
+            CallToolResult::success(vec![ContentBlock::text("[]")])
+        },
+        Ok(names) => {
+            let lines: Vec<String> = names
+                .iter()
+                .map(|name| {
+                    if Some(name.as_str()) == default_notebook {
+                        format!("{name} (default)")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect();
+            CallToolResult::success(vec![ContentBlock::text(lines.join("\n"))])
+        },
         Err(err) => CallToolResult::error(vec![ContentBlock::text(
             present_nb_error(&err),
         )]),
@@ -390,6 +536,80 @@ pub(crate) fn present_nb_error(err: &NbError) -> String {
                 "Invalid args for this operation.\n\
                  Reason: `{selector}` (`{path}`) is {found}, but the operation \
                  needs {wanted}.\n\
+                 Hint: {hint}."
+            )
+        },
+        NbError::InvalidSearchPattern { .. } => "Invalid search pattern.\n\
+             Reason: the search query is not a valid pattern (invalid \
+             regex syntax or compiled-pattern size limit exceeded).\n\
+             Hint: simplify the query and retry; no results were returned."
+            .to_string(),
+        NbError::FetchFailed { url, reason } => format!(
+            "URL import fetch failed for {url}: {reason}.\n\
+             Hint: check the URL and network connectivity, or import a \
+             local file instead. URL import requires trusted sources \
+             when `--allow-network` is enabled."
+        ),
+        NbError::ConvertFailed { reason } => {
+            let hint = match reason.as_str() {
+                "pandoc_missing" => {
+                    "install a sandbox-capable pandoc (2.15 or later) on \
+                     PATH, or import without conversion"
+                },
+                "timeout" => {
+                    "retry with a smaller page, or import without conversion"
+                },
+                "output_too_large" => {
+                    "the converted output exceeds the size cap; import \
+                     without conversion or trim the source page"
+                },
+                "invalid_utf8" => {
+                    "the converter produced non-UTF-8 output; import \
+                     without conversion"
+                },
+                "spawn_failed" => {
+                    "conversion could not start on this host; import \
+                     without conversion"
+                },
+                _ => {
+                    "import without conversion, or fix the source page and retry"
+                },
+            };
+            format!(
+                "Conversion failed ({reason}).\n\
+                 Hint: {hint}."
+            )
+        },
+        NbError::ValidationError { reason, .. } => {
+            let hint = if reason.contains("URL import is disabled") {
+                "restart the server with --allow-network (or set \
+                 NB_MCP_ALLOW_NETWORK=true) to allow URL imports from \
+                 trusted sources"
+                    .to_string()
+            } else if reason.contains("must be a local file path") {
+                "URL sources need network access enabled \
+                 (--allow-network); local paths import directly"
+                    .to_string()
+            } else if reason.contains("10 MiB") {
+                "split or trim the source so it fits the 10 MiB import \
+                 size limit"
+                    .to_string()
+            } else if reason.contains("allow_nontextual_without_lfs") {
+                "enable LFS backing for the notebook (create it with \
+                 --initialize-lfs) or restart the server with \
+                 --allow-nontextual-without-lfs"
+                    .to_string()
+            } else if reason.contains("not valid UTF-8 text (binary refused)")
+            {
+                "conversion requires UTF-8 fetched input; import \
+                 without conversion for binary bodies"
+                    .to_string()
+            } else {
+                "correct the arguments and retry".to_string()
+            };
+            format!(
+                "Invalid args for this operation.\n\
+                 Reason: {reason}.\n\
                  Hint: {hint}."
             )
         },

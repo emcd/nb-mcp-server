@@ -22,8 +22,7 @@
         "--log-file", "/tmp/nb-mcp-revolver.log",
         "--",
         "./target/release/nb-mcp",
-        "--notebook", "nb-mcp-server",
-        "--no-commit-signing"
+        "--notebook", "nb-mcp-server"
       ]
     }
   }

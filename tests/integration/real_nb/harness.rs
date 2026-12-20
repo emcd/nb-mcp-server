@@ -27,12 +27,24 @@ impl RealNbServer {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_nb-mcp"));
         cmd.arg("--notebook")
             .arg(env.notebook())
-            .arg("--no-commit-signing")
             .arg("--no-create-notebook")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         env.configure_std(&mut cmd);
+        // Scrub ambient MCP policy env so case defaults are stable
+        // regardless of the surrounding environment.
+        for key in [
+            "NB_MCP_ALLOW_COMMIT_SIGNING",
+            "NB_MCP_ALLOW_NETWORK",
+            "NB_MCP_ALLOW_NONTEXTUAL_WITHOUT_LFS",
+            "NB_MCP_ALLOW_TOP_LEVEL_NOTES",
+            "NB_MCP_INITIALIZE_LFS",
+            "NB_MCP_NBRC_MODE",
+            "NB_MCP_NOTEBOOK",
+        ] {
+            cmd.env_remove(key);
+        }
         let mut child = cmd.spawn().expect("spawn nb-mcp");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
@@ -144,7 +156,7 @@ impl RealNbServer {
 pub(crate) const FOLDER: &str = "subfolder";
 
 pub(crate) fn fresh_env() -> NbTestEnv {
-    NbTestEnv::new().expect("real-nb fixture initialization")
+    NbTestEnv::new_nb_wrapper().expect("real-nb fixture initialization")
 }
 
 pub(crate) fn assert_typed_show_error(response: &Value, label: &str) {
