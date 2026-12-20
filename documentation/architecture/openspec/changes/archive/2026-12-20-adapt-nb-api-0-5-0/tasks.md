@@ -105,9 +105,10 @@
 - [x] 6.2 Full validation: `cargo fmt --check`, both clippy flavors,
   nextest without/with `live-nb`, doctests, `cargo package`,
   linecheck exit 0
-- [ ] 6.3 CHANGELOG entry for `0.18.0` (each removal with replacement
-  path) — drafted; Tier-1 review packet (hash-bound) and QA on the
-  release commit remain
+- [x] 6.3 CHANGELOG entry for `0.18.0` (each removal with replacement
+  path); Tier-1 review packet (hash-bound) approved at folded tip
+  (reviews/20); QA green on the release commit locally and in
+  pre-commit hooks (CI QA gates the tag after push)
 
 ## 7. Upstream release gates (all resolved)
 
