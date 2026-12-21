@@ -67,6 +67,28 @@ fn show_paths_command(env: &NbTestEnv) -> Command {
     cmd
 }
 
+/// Canonical slash-normalized path key: resolves symlinks and
+/// 8.3 short names (`/var` -> `/private/var`, `RUNNER~1` ->
+/// long form) and strips Windows verbatim prefixes, so paths
+/// printed by the binary compare equal across platforms.
+fn canonical_key(path: &std::path::Path) -> String {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.display().to_string().replace('\\', "/");
+    text.strip_prefix("//?/").unwrap_or(&text).to_string()
+}
+
+/// Slash-normalize captured output the same way (including any
+/// verbatim `//?/` prefixes in printed paths).
+fn slash_key(text: &str) -> String {
+    text.replace('\\', "/").replace("//?/", "")
+}
+
+/// Undo Debug-escaping in error text (`"C:\\Users\\..."` ->
+/// `C:\Users\...`) so verbatim path substrings match on Windows.
+fn unescaped(text: &str) -> String {
+    text.replace("\\\\", "\\")
+}
+
 #[test]
 fn retired_no_commit_signing_flag_is_ignored() {
     let env = hermetic_env();
@@ -79,8 +101,10 @@ fn retired_no_commit_signing_flag_is_ignored() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let notebook_path = env.nb_dir().join(env.notebook());
     assert!(
-        stdout
-            .contains(&format!("notebook_path: {}", notebook_path.display())),
+        slash_key(&stdout).contains(&format!(
+            "notebook_path: {}",
+            canonical_key(&notebook_path)
+        )),
         "stdout: {stdout}"
     );
 }
@@ -211,7 +235,8 @@ fn rc_assign_wins_over_nb_dir_in_parse_mode() {
     assert!(output.status.success(), "stderr: {stderr}");
     let expected = other.nb_dir().join(other.notebook());
     assert!(
-        stdout.contains(&format!("notebook_path: {}", expected.display())),
+        slash_key(&stdout)
+            .contains(&format!("notebook_path: {}", canonical_key(&expected))),
         "rc assign should select the other store; got: {stdout}"
     );
 }
@@ -228,7 +253,9 @@ fn missing_rc_falls_through_to_nb_dir() {
     assert!(output.status.success(), "stderr: {stderr}");
     let expected = env.nb_dir().join(env.notebook());
     assert!(
-        stdout.contains(&format!("notebook_path: {}", expected.display()))
+        slash_key(&stdout)
+            .contains(&format!("notebook_path: {}", canonical_key(&expected))),
+        "stdout: {stdout}"
     );
 }
 
@@ -245,7 +272,7 @@ fn unreadable_rc_hard_errors_naming_rc_path() {
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains(&rc_dir.display().to_string()),
+        unescaped(&stderr).contains(&rc_dir.display().to_string()),
         "error should name the rc path; stderr: {stderr}"
     );
 }
@@ -262,7 +289,7 @@ fn invalid_utf8_rc_hard_errors_naming_rc_path() {
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains(&rc_path.display().to_string()),
+        unescaped(&stderr).contains(&rc_path.display().to_string()),
         "error should name the rc path; stderr: {stderr}"
     );
 }
