@@ -32,6 +32,18 @@ impl RealNbServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         env.configure_std(&mut cmd);
+        // Extend fixture PATH with inherited PATH so git resolves
+        // on Windows (fixture dirs carry no Windows git location).
+        {
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths: Vec<std::path::PathBuf> =
+                std::env::split_paths(&nb_api::testing::fixture_child_path())
+                    .collect();
+            paths.extend(std::env::split_paths(&inherited));
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
         // Scrub ambient MCP policy env so case defaults are stable
         // regardless of the surrounding environment.
         for key in [

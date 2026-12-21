@@ -29,7 +29,8 @@ use std::{
 use serde_json::{Value, json};
 
 use super::harness::{
-    HermeticEnv, MCP_POLICY_ENV_VARS, TEST_NOTEBOOK, hermetic_env,
+    HermeticEnv, MCP_POLICY_ENV_VARS, TEST_NOTEBOOK, augment_child_path,
+    hermetic_env,
 };
 
 struct DelayedHttp {
@@ -88,6 +89,7 @@ fn start_raw(env: &HermeticEnv) -> RawServer {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     env.env.configure_std(&mut cmd);
+    augment_child_path(&mut cmd);
     for key in MCP_POLICY_ENV_VARS {
         cmd.env_remove(key);
     }

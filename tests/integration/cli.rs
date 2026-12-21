@@ -52,6 +52,7 @@ fn show_paths_command(env: &NbTestEnv) -> Command {
         .arg("--notebook")
         .arg(env.notebook());
     env.configure_std(&mut cmd);
+    augment_path(&mut cmd);
     // Scrub ambient MCP policy env; cases set overrides explicitly.
     for key in [
         "NB_MCP_ALLOW_COMMIT_SIGNING",
@@ -65,6 +66,21 @@ fn show_paths_command(env: &NbTestEnv) -> Command {
         cmd.env_remove(key);
     }
     cmd
+}
+
+/// Extend the fixture child PATH (which lists only Unix system
+/// dirs plus the nb install dir) with the inherited PATH, so
+/// `git` resolves on Windows runners where the fixture dirs
+/// contain no git executable.
+fn augment_path(cmd: &mut Command) {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<std::path::PathBuf> =
+        std::env::split_paths(&nb_api::testing::fixture_child_path())
+            .collect();
+    paths.extend(std::env::split_paths(&inherited));
+    if let Ok(joined) = std::env::join_paths(paths) {
+        cmd.env("PATH", joined);
+    }
 }
 
 /// Canonical slash-normalized path key: resolves symlinks and
@@ -222,8 +238,14 @@ fn rc_assign_wins_over_nb_dir_in_parse_mode() {
         .build_hermetic()
         .expect("second hermetic store");
     let rc_path = env.home_dir().join(".nbrc");
-    std::fs::write(&rc_path, format!("NB_DIR={}\n", other.nb_dir().display()))
-        .unwrap();
+    // Single-quoted assignment: the shell-based rc parser must see
+    // Windows backslashes literally (unquoted escapes would be
+    // consumed and mangle the path).
+    std::fs::write(
+        &rc_path,
+        format!("NB_DIR='{}'\n", other.nb_dir().display()),
+    )
+    .unwrap();
     // configure_std points NB_DIR at `env`'s store; the rc assign
     // must win over that inherited NB_DIR under parse (default).
     let output = show_paths_command(&env)

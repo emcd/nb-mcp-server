@@ -58,6 +58,20 @@ pub(crate) fn hermetic_env() -> HermeticEnv {
     HermeticEnv { env }
 }
 
+/// Extend the fixture child PATH with the inherited PATH so
+/// `git` resolves on Windows (fixture dirs list only Unix system
+/// paths plus the nb install dir).
+pub(crate) fn augment_child_path(cmd: &mut Command) {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut paths: Vec<PathBuf> =
+        std::env::split_paths(&nb_api::testing::fixture_child_path())
+            .collect();
+    paths.extend(std::env::split_paths(&inherited));
+    if let Ok(joined) = std::env::join_paths(paths) {
+        cmd.env("PATH", joined);
+    }
+}
+
 pub(crate) fn start_server(env: &HermeticEnv) -> McpProcess {
     start_server_with_args(env, &[])
 }
@@ -104,6 +118,7 @@ fn start_server_inner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     env.env.configure_std(&mut cmd);
+    augment_child_path(&mut cmd);
     // Scrub ambient MCP policy input: the fixture scrubs notebook
     // and git inputs, not MCP policy env vars. Cases that exercise
     // a policy env var pass it explicitly via extra_env.
