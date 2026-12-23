@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.1] - 2026-12-23
+
+### Changed
+
+- Raised the `nb-api` floor to `0.6.0`: adopts the plain
+  listing/search method names and `NoteTarget` selector routing
+  on the show/delete/move/task surfaces. MCP tool schemas and
+  legacy selector routing are unchanged. Inherited behavior:
+  gated notebook entry (including gated reads) now boundedly
+  waits about two seconds for an external Git `index.lock` and
+  refuses with the existing notebook-index-busy diagnostic
+  naming that lock if it persists; the foreign lock is never
+  deleted. Source-breaking for Rust callers of the re-exported
+  `NbClient` (`nb_mcp_server::nb`): the former `_typed` method
+  names are gone (plain names instead), the six id surfaces take
+  `NoteTarget`, and the upstream `classify` surface is removed
+  (this server never used it). Also carries the aligned
+  top-level README (161 lines) with the full reference moved to
+  `documentation/usage.md`.
+
 ## [0.18.0] - 2026-12-20
 
 ### Changed (BREAKING)

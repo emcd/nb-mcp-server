@@ -1392,9 +1392,9 @@ dependencies = [
 
 [[package]]
 name = "nb-api"
-version = "0.5.4"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3b4aa77ffe977f1ba635be7a550ad867a7d57c295f01a45efbfc40b94d22b8a"
+checksum = "126d801e498708110b754f74abbeb86bb2f06c3a0ee489ae221d0c5191d788ff"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "nb-mcp-server"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "anyhow",
  "nb-api",

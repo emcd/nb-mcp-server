@@ -95,7 +95,10 @@ impl McpServer {
                 let args: ShowArgs = parse_or_return!(ShowArgs, call.args);
                 show_result(
                     self.nb
-                        .show_note(&args.id, args.notebook.as_deref())
+                        .show_note(
+                            NoteTarget::selector(&args.id),
+                            args.notebook.as_deref(),
+                        )
                         .await,
                 )
             },
@@ -116,7 +119,7 @@ impl McpServer {
                 outcome_result(
                     self.nb
                         .move_note(
-                            &args.id,
+                            NoteTarget::selector(&args.id),
                             &args.destination,
                             args.notebook.as_deref(),
                         )
@@ -127,7 +130,7 @@ impl McpServer {
                 let args: ListArgs = parse_or_return!(ListArgs, call.args);
                 entries_result(
                     self.nb
-                        .list_notes_typed(
+                        .list_notes(
                             args.folder.as_deref(),
                             &args.tags,
                             args.limit,
@@ -147,7 +150,7 @@ impl McpServer {
                 }
                 entries_result(
                     self.nb
-                        .search_notes_typed(
+                        .search_notes(
                             &args.queries,
                             args.mode,
                             PatternSyntax::Regex,
@@ -179,7 +182,7 @@ impl McpServer {
                 outcome_result(
                     self.nb
                         .mark_task_done(
-                            &args.id,
+                            NoteTarget::selector(&args.id),
                             args.task_number,
                             args.notebook.as_deref(),
                         )
@@ -191,7 +194,7 @@ impl McpServer {
                 outcome_result(
                     self.nb
                         .unmark_task_done(
-                            &args.id,
+                            NoteTarget::selector(&args.id),
                             args.task_number,
                             args.notebook.as_deref(),
                         )
@@ -237,7 +240,7 @@ impl McpServer {
                     parse_or_return!(FoldersArgs, call.args);
                 entries_result(
                     self.nb
-                        .list_folders_typed(
+                        .list_folders(
                             args.parent.as_deref(),
                             args.notebook.as_deref(),
                         )
@@ -319,7 +322,7 @@ impl McpServer {
         }
         let result = self
             .nb
-            .search_notes_typed(
+            .search_notes(
                 &args.queries,
                 args.mode,
                 PatternSyntax::Regex,
@@ -358,7 +361,7 @@ impl McpServer {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
-            .list_notes_typed(
+            .list_notes(
                 args.folder.as_deref(),
                 &args.tags,
                 args.limit,
@@ -391,8 +394,13 @@ impl McpServer {
         args: ShowArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result =
-            self.nb.show_note(&args.id, args.notebook.as_deref()).await;
+        let result = self
+            .nb
+            .show_note(
+                NoteTarget::selector(&args.id),
+                args.notebook.as_deref(),
+            )
+            .await;
         Ok(show_result(result))
     }
 
@@ -543,7 +551,10 @@ impl McpServer {
     async fn perform_delete(&self, args: DeleteArgs) -> CallToolResult {
         let result = self
             .nb
-            .delete_note(&args.id, args.notebook.as_deref())
+            .delete_note(
+                NoteTarget::selector(&args.id),
+                args.notebook.as_deref(),
+            )
             .await;
         let is_folder = matches!(
             &result,
@@ -553,7 +564,7 @@ impl McpServer {
         let result = if is_folder {
             self.nb
                 .delete_folder(
-                    &args.id,
+                    NoteTarget::selector(&args.id),
                     args.recursive,
                     args.notebook.as_deref(),
                 )
@@ -571,7 +582,11 @@ impl McpServer {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
-            .move_note(&args.id, &args.destination, args.notebook.as_deref())
+            .move_note(
+                NoteTarget::selector(&args.id),
+                &args.destination,
+                args.notebook.as_deref(),
+            )
             .await;
         Ok(outcome_result(result))
     }
@@ -584,7 +599,7 @@ impl McpServer {
         let result = self
             .nb
             .mark_task_done(
-                &args.id,
+                NoteTarget::selector(&args.id),
                 args.task_number,
                 args.notebook.as_deref(),
             )
@@ -600,7 +615,7 @@ impl McpServer {
         let result = self
             .nb
             .unmark_task_done(
-                &args.id,
+                NoteTarget::selector(&args.id),
                 args.task_number,
                 args.notebook.as_deref(),
             )
@@ -682,10 +697,7 @@ impl McpServer {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result = self
             .nb
-            .list_folders_typed(
-                args.parent.as_deref(),
-                args.notebook.as_deref(),
-            )
+            .list_folders(args.parent.as_deref(), args.notebook.as_deref())
             .await;
         Ok(entries_result(result))
     }
