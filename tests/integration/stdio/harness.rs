@@ -5,6 +5,7 @@
 //! zero `nb` spawns.
 
 use std::{
+    fs,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -70,6 +71,39 @@ pub(crate) fn augment_child_path(cmd: &mut Command) {
     if let Ok(joined) = std::env::join_paths(paths) {
         cmd.env("PATH", joined);
     }
+}
+
+const STUB_PANDOC_SCRIPT: &str = r#"#!/bin/bash
+expected="--sandbox --from html --to markdown --wrap=preserve"
+if [ "$*" != "$expected" ]; then
+  echo "unexpected argv: $*" >&2
+  exit 3
+fi
+content=$(cat)
+content=${content//<h1>/# }
+content=${content//<\/h1>/$'\n\n'}
+content=${content//<p>/}
+content=${content//<\/p>/$'\n'}
+content=${content//<html>/}
+content=${content//<\/html>/}
+content=${content//<body>/}
+content=${content//<\/body>/}
+printf '%s' "$content"
+"#;
+
+/// Install the stub `pandoc` (designated converter implementing
+/// the fixed upstream argv contract) and return its directory.
+#[cfg(unix)]
+pub(crate) fn stub_pandoc_dir(env: &HermeticEnv) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = env.env.working_dir().join("stub-bin");
+    fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("pandoc");
+    fs::write(&script, STUB_PANDOC_SCRIPT).unwrap();
+    let mut perms = fs::metadata(&script).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).unwrap();
+    dir
 }
 
 pub(crate) fn start_server(env: &HermeticEnv) -> McpProcess {

@@ -12,10 +12,12 @@ use super::envelopes::{
     convert_mcp_line_edits, search_note_lines_result, show_note_lines_result,
 };
 use super::errors::{
-    entries_result, nb_error_result, notebooks_result, outcome_result,
-    parse_fingerprint, show_result, status_result, tasks_result,
-    todo_shaped_add_rejection, todo_shaped_content, todos_result, tool_error,
+    entries_result, is_busy_retryable, nb_error_result, notebooks_result,
+    outcome_result, parse_fingerprint, show_result, status_result,
+    tasks_result, todo_shaped_add_rejection, todo_shaped_content,
+    todos_result, tool_error,
 };
+use super::retry::{BUSY_MAX_RETRIES, busy_backoff, with_busy_retry};
 
 /// URL-shaped import sources route to `import_url`; everything else
 /// is a local path for `import_note` (mirrors the upstream refusal
@@ -24,269 +26,9 @@ fn is_url_shaped(source: &str) -> bool {
     source.contains("://")
 }
 
-const URL_IMPORT_DISABLED: &str = "URL import is disabled.\n\
-     Reason: this server was started without network access.\n\
-     Hint: restart the server with --allow-network (or set \
-     NB_MCP_ALLOW_NETWORK=true) to import from trusted URLs, or import \
-     a local file instead.";
 use super::schemas::*;
 
 impl McpServer {
-    pub(crate) async fn dispatch_nb(
-        &self,
-        call: NbCall,
-    ) -> Result<CallToolResult, McpError> {
-        macro_rules! parse_or_return {
-            ($ty:ty, $value:expr) => {
-                match parse_args::<$ty>($value) {
-                    Ok(args) => args,
-                    Err(message) => return Ok(tool_error(message)),
-                }
-            };
-        }
-
-        let command = call.command.trim();
-        if command.is_empty() {
-            return Ok(tool_error(
-                "Invalid command: command must be non-empty.\n\
-                 Hint: call help with query 'nb' to list available commands.",
-            ));
-        }
-
-        // Strip "nb." prefix if present.
-        let subcommand = command.strip_prefix("nb.").unwrap_or(command);
-
-        // One dispatch lock for the whole call: no subprocess launch
-        // (git, rc evaluation, converter spawn) overlaps another
-        // call's launch window on either surface.
-        let dispatch_guard = self.dispatch_lock.clone().lock_owned().await;
-
-        let result = match subcommand {
-            "status" => {
-                let args: StatusArgs = parse_or_return!(StatusArgs, call.args);
-                status_result(
-                    self.nb
-                        .show_notebook_status(args.notebook.as_deref())
-                        .await,
-                    args.notebook
-                        .as_deref()
-                        .or(self.default_notebook.as_deref()),
-                )
-            },
-            "notebooks" => notebooks_result(
-                self.nb.list_notebook_names().await,
-                self.default_notebook.as_deref(),
-            ),
-            "add" => {
-                let args: AddArgs = parse_or_return!(AddArgs, call.args);
-                if todo_shaped_content(&args.content) {
-                    return Ok(todo_shaped_add_rejection());
-                }
-                outcome_result(
-                    self.nb
-                        .add_note(
-                            args.title.as_deref(),
-                            &args.content,
-                            &args.tags,
-                            args.folder.as_deref(),
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "show" => {
-                let args: ShowArgs = parse_or_return!(ShowArgs, call.args);
-                show_result(
-                    self.nb
-                        .show_note(
-                            NoteTarget::selector(&args.id),
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "edit" => {
-                return Ok(tool_error(
-                    "Invalid command: edit was removed in the nb-api 0.3 cutover.\n\
-                     Hint: use the direct body-aware tools replace_note_body, \
-                     edit_note_substring, edit_note_lines, retitle_note, or \
-                     edit_note_tags.",
-                ));
-            },
-            "delete" => {
-                let args: DeleteArgs = parse_or_return!(DeleteArgs, call.args);
-                self.perform_delete(args).await
-            },
-            "move" => {
-                let args: MoveArgs = parse_or_return!(MoveArgs, call.args);
-                outcome_result(
-                    self.nb
-                        .move_note(
-                            NoteTarget::selector(&args.id),
-                            &args.destination,
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "list" => {
-                let args: ListArgs = parse_or_return!(ListArgs, call.args);
-                entries_result(
-                    self.nb
-                        .list_notes(
-                            args.folder.as_deref(),
-                            &args.tags,
-                            args.limit,
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "search" => {
-                let args: SearchArgs = parse_or_return!(SearchArgs, call.args);
-                if args.queries.is_empty() {
-                    return Ok(tool_error(
-                        "Invalid args for search.\n\
-                         Reason: queries must be a non-empty array.\n\
-                         Hint: pass queries as an array of one or more strings.",
-                    ));
-                }
-                entries_result(
-                    self.nb
-                        .search_notes(
-                            &args.queries,
-                            args.mode,
-                            PatternSyntax::Regex,
-                            true,
-                            &args.tags,
-                            args.folder.as_deref(),
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "todo" => {
-                let args: TodoArgs = parse_or_return!(TodoArgs, call.args);
-                outcome_result(
-                    self.nb
-                        .add_todo(
-                            &args.title,
-                            args.description.as_deref(),
-                            &args.tasks,
-                            &args.tags,
-                            args.folder.as_deref(),
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "do" => {
-                let args: TaskIdArgs = parse_or_return!(TaskIdArgs, call.args);
-                outcome_result(
-                    self.nb
-                        .mark_task_done(
-                            NoteTarget::selector(&args.id),
-                            args.task_number,
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "undo" => {
-                let args: TaskIdArgs = parse_or_return!(TaskIdArgs, call.args);
-                outcome_result(
-                    self.nb
-                        .unmark_task_done(
-                            NoteTarget::selector(&args.id),
-                            args.task_number,
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "tasks" => {
-                let args: TasksArgs = parse_or_return!(TasksArgs, call.args);
-                tasks_result(
-                    self.nb
-                        .list_tasks_detailed(
-                            args.folder.as_deref(),
-                            args.status,
-                            args.recursive,
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                    args.status,
-                )
-            },
-            "todos" => {
-                let args: TodosArgs = parse_or_return!(TodosArgs, call.args);
-                self.dispatch_todos_inner(args).await?
-            },
-            "bookmark" => {
-                let args: BookmarkArgs =
-                    parse_or_return!(BookmarkArgs, call.args);
-                outcome_result(
-                    self.nb
-                        .add_bookmark(
-                            &args.url,
-                            args.title.as_deref(),
-                            &args.tags,
-                            args.comment.as_deref(),
-                            args.folder.as_deref(),
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "folders" => {
-                let args: FoldersArgs =
-                    parse_or_return!(FoldersArgs, call.args);
-                entries_result(
-                    self.nb
-                        .list_folders(
-                            args.parent.as_deref(),
-                            args.notebook.as_deref(),
-                        )
-                        .await,
-                )
-            },
-            "mkdir" => {
-                let args: MkdirArgs = parse_or_return!(MkdirArgs, call.args);
-                outcome_result(
-                    self.nb
-                        .add_folder(&args.path, args.notebook.as_deref())
-                        .await,
-                )
-            },
-            "import" => {
-                let args: ImportArgs = parse_or_return!(ImportArgs, call.args);
-                return Ok(self
-                    .dispatch_import_locked(args, dispatch_guard)
-                    .await);
-            },
-            "replace_note_body"
-            | "edit_note_substring"
-            | "edit_note_lines"
-            | "retitle_note"
-            | "edit_note_tags"
-            | "show_note_lines"
-            | "search_note_lines" => {
-                return Ok(tool_error(format!(
-                    "Invalid command: {subcommand} is a direct-only tool with no multiplexed alias.\n\
-                     Hint: invoke the direct `{subcommand}` tool instead of the multiplexed `nb` tool."
-                )));
-            },
-            _ => {
-                return Ok(tool_error(format!(
-                    "Unknown subcommand: {command}.\n\
-                     Hint: call help with query 'nb' for available commands."
-                )));
-            },
-        };
-
-        Ok(result)
-    }
-
     // First-class dispatch methods.
     // These reuse the same NbClient methods as dispatch_nb.
 
@@ -298,15 +40,20 @@ impl McpServer {
         if todo_shaped_content(&args.content) {
             return Ok(todo_shaped_add_rejection());
         }
-        let result = self
-            .nb
-            .add_note(
-                args.title.as_deref(),
-                &args.content,
-                &args.tags,
-                args.folder.as_deref(),
-                args.notebook.as_deref(),
-            )
+        let (title, content, tags, folder, notebook) = (
+            args.title.as_deref(),
+            &args.content,
+            &args.tags,
+            args.folder.as_deref(),
+            args.notebook.as_deref(),
+        );
+        let result =
+            with_busy_retry(|| {
+                let nb = &self.nb;
+                async move {
+                    nb.add_note(title, content, tags, folder, notebook).await
+                }
+            })
             .await;
         Ok(outcome_result(result))
     }
@@ -323,18 +70,29 @@ impl McpServer {
                  Hint: pass queries as an array of one or more strings.",
             ));
         }
-        let result = self
-            .nb
-            .search_notes(
-                &args.queries,
-                args.mode,
-                PatternSyntax::Regex,
-                true,
-                &args.tags,
-                args.folder.as_deref(),
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (queries, mode, tags, folder, notebook) = (
+            &args.queries,
+            args.mode,
+            &args.tags,
+            args.folder.as_deref(),
+            args.notebook.as_deref(),
+        );
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move {
+                nb.search_notes(
+                    queries,
+                    mode,
+                    PatternSyntax::Regex,
+                    true,
+                    tags,
+                    folder,
+                    notebook,
+                )
+                .await
+            }
+        })
+        .await;
         Ok(entries_result(result))
     }
 
@@ -343,17 +101,22 @@ impl McpServer {
         args: TodoArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .add_todo(
-                &args.title,
-                args.description.as_deref(),
-                &args.tasks,
-                &args.tags,
-                args.folder.as_deref(),
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (title, description, tasks, tags, folder, notebook) = (
+            &args.title,
+            args.description.as_deref(),
+            &args.tasks,
+            &args.tags,
+            args.folder.as_deref(),
+            args.notebook.as_deref(),
+        );
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move {
+                nb.add_todo(title, description, tasks, tags, folder, notebook)
+                    .await
+            }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -362,15 +125,17 @@ impl McpServer {
         args: ListArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .list_notes(
-                args.folder.as_deref(),
-                &args.tags,
-                args.limit,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (folder, tags, limit, notebook) = (
+            args.folder.as_deref(),
+            &args.tags,
+            args.limit,
+            args.notebook.as_deref(),
+        );
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move { nb.list_notes(folder, tags, limit, notebook).await }
+        })
+        .await;
         Ok(entries_result(result))
     }
 
@@ -379,8 +144,12 @@ impl McpServer {
         args: StatusArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result =
-            self.nb.show_notebook_status(args.notebook.as_deref()).await;
+        let notebook = args.notebook.as_deref();
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move { nb.show_notebook_status(notebook).await }
+        })
+        .await;
         Ok(status_result(
             result,
             args.notebook
@@ -393,7 +162,11 @@ impl McpServer {
         &self,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self.nb.list_notebook_names().await;
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move { nb.list_notebook_names().await }
+        })
+        .await;
         Ok(notebooks_result(result, self.default_notebook.as_deref()))
     }
 
@@ -402,12 +175,14 @@ impl McpServer {
         args: ShowArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .show_note(
-                NoteTarget::selector(&args.id),
-                args.notebook.as_deref(),
-            )
+        let (id, notebook) = (&args.id, args.notebook.as_deref());
+        let result =
+            with_busy_retry(|| {
+                let nb = &self.nb;
+                async move {
+                    nb.show_note(NoteTarget::selector(id), notebook).await
+                }
+            })
             .await;
         Ok(show_result(result))
     }
@@ -421,16 +196,24 @@ impl McpServer {
             Ok(fp) => fp,
             Err(err) => return Ok(nb_error_result(err)),
         };
-        let target = NoteTarget::selector(args.id);
-        let result = self
-            .nb
-            .replace_note_body(
-                target,
-                &args.new_body,
-                fingerprint,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let target = NoteTarget::selector(&args.id);
+        // The caller's fingerprint is the write precondition on
+        // EVERY attempt: busy retries preserve it verbatim, so a
+        // peer commit landing during contention surfaces as the
+        // typed mismatch instead of being silently overwritten.
+        // A fresh read must never authorize a write the caller
+        // did not precondition.
+        let (new_body, notebook) = (&args.new_body, args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            let target = target.clone();
+            let fingerprint = fingerprint.clone();
+            async move {
+                nb.replace_note_body(target, new_body, fingerprint, notebook)
+                    .await
+            }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -447,18 +230,32 @@ impl McpServer {
             None => None,
         };
         let target = NoteTarget::selector(args.id);
-        let result = self
-            .nb
-            .edit_note_substring(
-                target,
-                &args.pattern,
-                &args.replacement,
-                args.occurrence,
-                args.expected_count,
-                fingerprint,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (pattern, replacement, occurrence, expected_count, notebook) = (
+            &args.pattern,
+            &args.replacement,
+            args.occurrence,
+            args.expected_count,
+            args.notebook.as_deref(),
+        );
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            let target = target.clone();
+            let occurrence = occurrence.clone();
+            let fingerprint = fingerprint.clone();
+            async move {
+                nb.edit_note_substring(
+                    target,
+                    pattern,
+                    replacement,
+                    occurrence,
+                    expected_count,
+                    fingerprint,
+                    notebook,
+                )
+                .await
+            }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -469,10 +266,14 @@ impl McpServer {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
         let edits = convert_mcp_line_edits(args.edits);
-        let result = self
-            .nb
-            .edit_note_lines(target, edits, args.notebook.as_deref())
-            .await;
+        let notebook = args.notebook.as_deref();
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            let target = target.clone();
+            let edits = edits.clone();
+            async move { nb.edit_note_lines(target, edits, notebook).await }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -482,10 +283,13 @@ impl McpServer {
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
-        let result = self
-            .nb
-            .retitle_note(target, &args.title, args.notebook.as_deref())
-            .await;
+        let (title, notebook) = (&args.title, args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            let target = target.clone();
+            async move { nb.retitle_note(target, title, notebook).await }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -495,14 +299,16 @@ impl McpServer {
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
-        let result = self
-            .nb
-            .edit_note_tags(
-                target,
-                &args.add,
-                &args.remove,
-                args.notebook.as_deref(),
-            )
+        let (add, remove, notebook) =
+            (&args.add, &args.remove, args.notebook.as_deref());
+        let result =
+            with_busy_retry(|| {
+                let nb = &self.nb;
+                let target = target.clone();
+                async move {
+                    nb.edit_note_tags(target, add, remove, notebook).await
+                }
+            })
             .await;
         Ok(outcome_result(result))
     }
@@ -513,14 +319,16 @@ impl McpServer {
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
-        let result = self
-            .nb
-            .show_note_lines(
-                target,
-                args.offset,
-                args.limit,
-                args.notebook.as_deref(),
-            )
+        let (offset, limit, notebook) =
+            (args.offset, args.limit, args.notebook.as_deref());
+        let result =
+            with_busy_retry(|| {
+                let nb = &self.nb;
+                let target = target.clone();
+                async move {
+                    nb.show_note_lines(target, offset, limit, notebook).await
+                }
+            })
             .await;
         Ok(show_note_lines_result(result))
     }
@@ -531,16 +339,22 @@ impl McpServer {
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let target = NoteTarget::selector(args.id);
-        let result = self
-            .nb
-            .search_note_lines(
-                target,
-                &args.pattern,
-                PatternSyntax::Literal,
-                false,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (pattern, notebook) = (&args.pattern, args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            let target = target.clone();
+            async move {
+                nb.search_note_lines(
+                    target,
+                    pattern,
+                    PatternSyntax::Literal,
+                    false,
+                    notebook,
+                )
+                .await
+            }
+        })
+        .await;
         Ok(search_note_lines_result(result))
     }
 
@@ -549,14 +363,24 @@ impl McpServer {
         args: DeleteArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        Ok(self.perform_delete(args).await)
+        let args_ref = &args;
+        Ok(outcome_result(
+            with_busy_retry(|| {
+                let me = self;
+                async move { me.perform_delete_inner(args_ref).await }
+            })
+            .await,
+        ))
     }
 
     /// Shared delete routing (caller holds the dispatch lock):
     /// folder targets surface as typed `WrongKind` from
     /// `delete_note` and follow to `delete_folder` behind the same
     /// tool on both surfaces.
-    async fn perform_delete(&self, args: DeleteArgs) -> CallToolResult {
+    pub(crate) async fn perform_delete_inner(
+        &self,
+        args: &DeleteArgs,
+    ) -> Result<crate::nb::CommitOutcome, NbError> {
         let result = self
             .nb
             .delete_note(
@@ -569,7 +393,7 @@ impl McpServer {
             Err(NbError::WrongKind { actual, .. })
                 if *actual == EntityKind::Folder
         );
-        let result = if is_folder {
+        if is_folder {
             self.nb
                 .delete_folder(
                     NoteTarget::selector(&args.id),
@@ -579,8 +403,7 @@ impl McpServer {
                 .await
         } else {
             result
-        };
-        outcome_result(result)
+        }
     }
 
     pub(crate) async fn dispatch_move(
@@ -588,14 +411,16 @@ impl McpServer {
         args: MoveArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .move_note(
-                NoteTarget::selector(&args.id),
-                &args.destination,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (id, destination, notebook) =
+            (&args.id, &args.destination, args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move {
+                nb.move_note(NoteTarget::selector(id), destination, notebook)
+                    .await
+            }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -604,14 +429,20 @@ impl McpServer {
         args: TaskIdArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .mark_task_done(
-                NoteTarget::selector(&args.id),
-                args.task_number,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (id, task_number, notebook) =
+            (&args.id, args.task_number, args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move {
+                nb.mark_task_done(
+                    NoteTarget::selector(id),
+                    task_number,
+                    notebook,
+                )
+                .await
+            }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -620,14 +451,20 @@ impl McpServer {
         args: TaskIdArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .unmark_task_done(
-                NoteTarget::selector(&args.id),
-                args.task_number,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (id, task_number, notebook) =
+            (&args.id, args.task_number, args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move {
+                nb.unmark_task_done(
+                    NoteTarget::selector(id),
+                    task_number,
+                    notebook,
+                )
+                .await
+            }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -636,15 +473,20 @@ impl McpServer {
         args: TasksArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .list_tasks_detailed(
-                args.folder.as_deref(),
-                args.status,
-                args.recursive,
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (folder, status, recursive, notebook) = (
+            args.folder.as_deref(),
+            args.status,
+            args.recursive,
+            args.notebook.as_deref(),
+        );
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move {
+                nb.list_tasks_detailed(folder, status, recursive, notebook)
+                    .await
+            }
+        })
+        .await;
         Ok(tasks_result(result, args.status))
     }
 
@@ -653,30 +495,35 @@ impl McpServer {
         args: TodosArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        self.dispatch_todos_inner(args).await
+        let args_ref = &args;
+        Ok(todos_result(
+            with_busy_retry(|| {
+                let me = self;
+                async move { me.dispatch_todos_inner(args_ref).await }
+            })
+            .await,
+        ))
     }
 
     /// Todos listing without locking (caller holds the lock).
     /// Recursion delegates to the upstream `list_todos` scope
     /// handling; there is no MCP-side walk.
-    async fn dispatch_todos_inner(
+    pub(crate) async fn dispatch_todos_inner(
         &self,
-        args: TodosArgs,
-    ) -> Result<CallToolResult, McpError> {
+        args: &TodosArgs,
+    ) -> Result<Vec<crate::nb::TodoSummary>, NbError> {
         let state = args.status.map(|status| match status {
             TodosStateFilter::Open => TodoState::Open,
             TodosStateFilter::Closed => TodoState::Done,
         });
-        let result = self
-            .nb
+        self.nb
             .list_todos(
                 args.folder.as_deref(),
                 state,
                 args.recursive,
                 args.notebook.as_deref(),
             )
-            .await;
-        Ok(todos_result(result))
+            .await
     }
 
     pub(crate) async fn dispatch_bookmark(
@@ -684,17 +531,22 @@ impl McpServer {
         args: BookmarkArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .add_bookmark(
-                &args.url,
-                args.title.as_deref(),
-                &args.tags,
-                args.comment.as_deref(),
-                args.folder.as_deref(),
-                args.notebook.as_deref(),
-            )
-            .await;
+        let (url, title, tags, comment, folder, notebook) = (
+            &args.url,
+            args.title.as_deref(),
+            &args.tags,
+            args.comment.as_deref(),
+            args.folder.as_deref(),
+            args.notebook.as_deref(),
+        );
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move {
+                nb.add_bookmark(url, title, tags, comment, folder, notebook)
+                    .await
+            }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -703,10 +555,13 @@ impl McpServer {
         args: FoldersArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .list_folders(args.parent.as_deref(), args.notebook.as_deref())
-            .await;
+        let (parent, notebook) =
+            (args.parent.as_deref(), args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move { nb.list_folders(parent, notebook).await }
+        })
+        .await;
         Ok(entries_result(result))
     }
 
@@ -715,10 +570,12 @@ impl McpServer {
         args: MkdirArgs,
     ) -> Result<CallToolResult, McpError> {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
-        let result = self
-            .nb
-            .add_folder(&args.path, args.notebook.as_deref())
-            .await;
+        let (path, notebook) = (&args.path, args.notebook.as_deref());
+        let result = with_busy_retry(|| {
+            let nb = &self.nb;
+            async move { nb.add_folder(path, notebook).await }
+        })
+        .await;
         Ok(outcome_result(result))
     }
 
@@ -737,112 +594,108 @@ impl McpServer {
     /// that owns the guard: cancelling the requesting call detaches
     /// the await but the task keeps the lock until the library call
     /// returns observably.
-    async fn dispatch_import_locked(
+    pub(crate) async fn dispatch_import_locked(
         &self,
         args: ImportArgs,
         guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> CallToolResult {
         if is_url_shaped(&args.source) && args.convert && self.allow_network {
-            let nb = self.nb.clone();
-            let source = args.source.clone();
-            let folder = args.folder.clone();
-            let filename = args.filename.clone();
-            let notebook = args.notebook.clone();
-            let handle = tokio::spawn(async move {
-                let _guard = guard;
-                outcome_result(
-                    nb.import_url(
-                        &source,
-                        folder.as_deref(),
-                        filename.as_deref(),
-                        true,
-                        notebook.as_deref(),
-                    )
-                    .await,
-                )
-            });
-            return match handle.await {
-                Ok(result) => result,
-                Err(err) => tool_error(format!(
-                    "Conversion import failed: {err}.\n\
-                     Hint: import without conversion, or retry."
-                )),
-            };
+            // Shielded convert attempts: each spawned task owns the
+            // guard until the library call returns observably and
+            // returns it with the result; busy failures retain the
+            // returned guard across backoff into the next attempt.
+            let mut guard = guard;
+            let mut attempt = 0u32;
+            loop {
+                let nb = self.nb.clone();
+                let source = args.source.clone();
+                let folder = args.folder.clone();
+                let filename = args.filename.clone();
+                let notebook = args.notebook.clone();
+                let handle = tokio::spawn(async move {
+                    let guard = guard;
+                    let result = nb
+                        .import_url(
+                            &source,
+                            folder.as_deref(),
+                            filename.as_deref(),
+                            true,
+                            notebook.as_deref(),
+                        )
+                        .await;
+                    (result, guard)
+                });
+                match handle.await {
+                    Ok((Ok(outcome), _guard)) => {
+                        return outcome_result(Ok(outcome));
+                    },
+                    Ok((Err(err), returned_guard))
+                        if attempt < BUSY_MAX_RETRIES
+                            && is_busy_retryable(&err) =>
+                    {
+                        // Retain guard ownership across backoff so
+                        // the whole-call lock never lapses between
+                        // attempts (server-cli whole-call rule).
+                        tokio::time::sleep(busy_backoff(attempt)).await;
+                        attempt += 1;
+                        guard = returned_guard;
+                    },
+                    Ok((Err(err), _guard)) => return outcome_result(Err(err)),
+                    Err(err) => {
+                        return tool_error(format!(
+                            "Conversion import failed: {err}.\n\
+                             Hint: import without conversion, or retry."
+                        ));
+                    },
+                }
+            }
         }
         let _guard = guard;
-        self.perform_import(args).await
+        let args_ref = &args;
+        outcome_result(
+            with_busy_retry(|| {
+                let me = self;
+                async move { me.perform_import(args_ref).await }
+            })
+            .await,
+        )
     }
 
     /// Unshielded import routing (caller holds the dispatch lock).
-    async fn perform_import(&self, args: ImportArgs) -> CallToolResult {
+    /// The network-disabled refusal is the upstream-shaped
+    /// validation error so presentation maps it to the
+    /// `--allow-network` hint.
+    async fn perform_import(
+        &self,
+        args: &ImportArgs,
+    ) -> Result<crate::nb::CommitOutcome, NbError> {
         if is_url_shaped(&args.source) {
             if !self.allow_network {
-                return tool_error(URL_IMPORT_DISABLED);
+                return Err(NbError::ValidationError {
+                    reason: "URL import is disabled (set access_network \
+                             to allow network fetches)"
+                        .to_string(),
+                    location: None,
+                });
             }
-            return outcome_result(
-                self.nb
-                    .import_url(
-                        &args.source,
-                        args.folder.as_deref(),
-                        args.filename.as_deref(),
-                        args.convert,
-                        args.notebook.as_deref(),
-                    )
-                    .await,
-            );
-        }
-        outcome_result(
-            self.nb
-                .import_note(
-                    Path::new(&args.source),
+            return self
+                .nb
+                .import_url(
+                    &args.source,
                     args.folder.as_deref(),
                     args.filename.as_deref(),
+                    args.convert,
                     args.notebook.as_deref(),
                 )
-                .await,
-        )
-    }
-}
-
-fn parse_args<T: serde::de::DeserializeOwned + Default>(
-    value: serde_json::Value,
-) -> Result<T, String> {
-    if value.is_null() {
-        return Ok(T::default());
-    }
-    let value = match value {
-        serde_json::Value::Object(map) => {
-            if map.is_empty() {
-                return Ok(T::default());
-            }
-            serde_json::Value::Object(map)
-        },
-        other => {
-            return Err(format!(
-                "Invalid args for command.\n\
-                 Reason: args must be a JSON object, got {}.\n\
-                 Hint: pass args as a JSON object (not a stringified JSON payload).",
-                json_type_name(&other)
-            ));
-        },
-    };
-
-    serde_json::from_value::<T>(value).map_err(|err| {
-        format!(
-            "Invalid args for command.\n\
-             Reason: {}.\n\
-             Hint: check required fields with help query 'nb.<command>'.",
-            err
-        )
-    })
-}
-fn json_type_name(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Null => "null",
-        serde_json::Value::Bool(_) => "boolean",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::String(_) => "string",
-        serde_json::Value::Array(_) => "array",
-        serde_json::Value::Object(_) => "object",
+                .await;
+        }
+        self.nb
+            .import_note(
+                Path::new(&args.source),
+                args.folder.as_deref(),
+                args.filename.as_deref(),
+                args.notebook.as_deref(),
+            )
+            .await
     }
 }

@@ -14,6 +14,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   dirty notebooks still return porcelain lines. Tool
   descriptions document the output shape (per-notebook worktree
   status only).
+- Mutating dispatch now retries transient cross-process write
+  contention (dirty baseline, Git index-lock timeout, and
+  staging `index.lock` collisions) with bounded jittered
+  backoff, gated reads included; URL imports may repeat their
+  fetch/conversion across retries, and retries are whole
+  operations. `replace_note_body` preserves the caller's
+  fingerprint on every attempt, so peer commits landing during
+  contention surface as typed conflicts instead of being
+  overwritten. Staging lock collisions render as a typed busy
+  diagnostic instead of raw git errors, and the dirty-baseline
+  hint mentions concurrent-writer clearing. `IndexLockTimeout`
+  covers both lockfiles (Git `index.lock` and the notebook
+  `.nb-api-index.lock`, including `.index` rewrite contention).
 
 ## [0.18.1] - 2026-12-23
 

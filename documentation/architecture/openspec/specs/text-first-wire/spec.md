@@ -1,7 +1,7 @@
-# nb-api 0.4 Wire Specification
+# Text-First Wire Specification
 
 ## Purpose
-Define the text-first structured wire contract the MCP server consumes from `nb-api` 0.4.
+Define the text-first structured wire contract the MCP server consumes from `nb-api`.
 
 ## Requirements
 

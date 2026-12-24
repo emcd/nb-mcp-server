@@ -371,6 +371,58 @@ pub(crate) fn json_success(value: &impl Serialize) -> CallToolResult {
     }
 }
 
+/// A staging `git add` that lost the race for Git's `index.lock`
+/// to a concurrent cross-process writer. Presentation maps this
+/// to a typed busy diagnostic (never the raw git exit-128 text);
+/// the dispatch retry loop also treats it as retryable.
+pub(crate) fn is_staging_index_lock_collision(err: &NbError) -> bool {
+    let (command, stderr) = match err {
+        NbError::CommandFailed {
+            command, stderr, ..
+        } => (command, stderr),
+        _ => return false,
+    };
+    // Both staging shapes nb-api emits (`git add -A`, always
+    // first, and force-path `git add -f -- <rel>`), plus positive
+    // lock-exists evidence: a creation failure quoting a path
+    // whose basename is exactly `index.lock` (any Git dir --
+    // `.git`, a separate git dir's `metadata`, linked-worktree
+    // dirs -- on either separator) with `File exists`.
+    // Permission failures, unrelated filenames merely mentioning
+    // `index.lock`, and non-English locales are permanent or
+    // unknown and must fall through unmapped and unretried:
+    // the evidence requirements are deliberately conservative.
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let shape_ok = tokens.starts_with(&["git", "add", "-A"])
+        || tokens.starts_with(&["git", "add", "-f", "--"]);
+    // Positive evidence must bind in ONE diagnostic line: a
+    // creation failure quoting a path whose basename is exactly
+    // `index.lock`, immediately followed by the `: File exists`
+    // reason. A merely-mentioning path segment elsewhere (e.g. a
+    // directory literally named "File exists") or split-line
+    // text must not match.
+    let lock_exists = stderr.lines().any(|line| {
+        (line.contains("Unable to create")
+            || line.contains("unable to create"))
+            && (line.contains("/index.lock': File exists")
+                || line.contains("\\index.lock': File exists"))
+            && !line.contains("Permission denied")
+    });
+    shape_ok && lock_exists
+}
+
+/// Errors worth a bounded jittered retry at the dispatch layer:
+/// transient cross-process contention that clears on its own.
+/// Unknown-outcome errors (`IndeterminateCommit`,
+/// `RecoveryRequired`) and genuine conflicts (stale fingerprints,
+/// anchors, validation) are never retried.
+pub(crate) fn is_busy_retryable(err: &NbError) -> bool {
+    matches!(
+        err,
+        NbError::DirtyBaseline { .. } | NbError::IndexLockTimeout { .. }
+    ) || is_staging_index_lock_collision(err)
+}
+
 pub(crate) fn present_nb_error(err: &NbError) -> String {
     match err {
         NbError::UnsupportedShowTarget {
@@ -442,7 +494,9 @@ pub(crate) fn present_nb_error(err: &NbError) -> String {
         NbError::DirtyBaseline { guidance } => format!(
             "Mutation rejected because the notebook worktree/index is dirty.\n\
              Hint: commit or clean the notebook worktree/index before retrying. \
-             ({guidance})"
+             If another session may be writing concurrently, wait a few \
+             seconds and retry first -- in-flight peer writes clear on \
+             their own. ({guidance})"
         ),
         NbError::IndeterminateCommit {
             pre_revision,
@@ -627,6 +681,187 @@ pub(crate) fn present_nb_error(err: &NbError) -> String {
                  Hint: {hint}."
             )
         },
+        NbError::CommandFailed {
+            command, stderr, ..
+        } if is_staging_index_lock_collision(err) => {
+            let _ = (command, stderr);
+            "Notebook is busy: another writer holds the Git index lock \
+             during staging.\n\
+             Hint: wait briefly and retry; this call created no commit. \
+             If retrying a targeted edit, re-read the note first for a \
+             fresh fingerprint -- a peer may have changed it."
+                .to_string()
+        },
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn staging_collision() -> NbError {
+        NbError::CommandFailed {
+            command: "git add -f -- coordination/engine/notes.md".to_string(),
+            stderr: "fatal: Unable to create '/nb/.git/index.lock': \
+                     File exists."
+                .to_string(),
+            exit_code: Some(128),
+        }
+    }
+
+    #[test]
+    fn staging_index_lock_collision_is_busy_and_retryable() {
+        let err = staging_collision();
+        assert!(is_staging_index_lock_collision(&err));
+        assert!(is_busy_retryable(&err));
+        let presented = present_nb_error(&err);
+        assert!(
+            presented.contains("Notebook is busy"),
+            "busy diagnostic expected: {presented}"
+        );
+        assert!(
+            !presented.contains("exit 128") && !presented.contains("git add"),
+            "raw git error must not leak: {presented}"
+        );
+    }
+
+    #[test]
+    fn staging_classifier_rejects_permission_and_unrelated_filename() {
+        // Permission denied on the lock path is permanent, not contention.
+        let denied = NbError::CommandFailed {
+            command: "git add -f -- f/notes.md".to_string(),
+            stderr: "fatal: Unable to create '/nb/.git/index.lock': \
+                     Permission denied"
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_staging_index_lock_collision(&denied));
+        assert!(!is_busy_retryable(&denied));
+        assert!(present_nb_error(&denied).contains("exit 128"));
+
+        // A staged file merely mentioning index.lock is not a collision.
+        let unrelated = NbError::CommandFailed {
+            command: "git add -f -- index.lock.md".to_string(),
+            stderr: "error: unable to index file 'index.lock.md'".to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_staging_index_lock_collision(&unrelated));
+        assert!(!is_busy_retryable(&unrelated));
+
+        // Non-staging git commands never match, even with lock text.
+        let other_cmd = NbError::CommandFailed {
+            command: "git status --porcelain".to_string(),
+            stderr: "fatal: Unable to create '/nb/.git/index.lock': \
+                     File exists."
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_staging_index_lock_collision(&other_cmd));
+    }
+
+    #[test]
+    fn staging_classifier_matches_both_shapes_and_alt_gitdirs() {
+        // `git add -A` (always first) into a separate git dir.
+        let add_all = NbError::CommandFailed {
+            command: "git add -A".to_string(),
+            stderr: "fatal: Unable to create \
+                     '/separate/metadata/index.lock': File exists."
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(is_staging_index_lock_collision(&add_all));
+        assert!(is_busy_retryable(&add_all));
+
+        // Force-path shape into a linked-worktree git dir.
+        let force = NbError::CommandFailed {
+            command: "git add -f -- notes.md".to_string(),
+            stderr: "fatal: Unable to create \
+                     '/repo/.git/worktrees/wt/index.lock': File exists."
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(is_staging_index_lock_collision(&force));
+
+        // Basename must be exact: a lock-suffixed filename is not Git's lock.
+        let suffixed = NbError::CommandFailed {
+            command: "git add -A".to_string(),
+            stderr: "fatal: Unable to create '/nb/.git/index.lock.md': \
+                     File exists."
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_staging_index_lock_collision(&suffixed));
+        assert!(!is_busy_retryable(&suffixed));
+
+        // Non-English git output: conservative fallthrough.
+        let localized = NbError::CommandFailed {
+            command: "git add -A".to_string(),
+            stderr: "fatal: Unable to create '/nb/.git/index.lock': \
+                     Datei existiert."
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_staging_index_lock_collision(&localized));
+    }
+
+    #[test]
+    fn staging_classifier_binds_reason_to_lock_basename_same_line() {
+        // "File exists" as a path segment (a directory literally
+        // named so) with a different reason must not match.
+        let read_only = NbError::CommandFailed {
+            command: "git add -A".to_string(),
+            stderr: "fatal: Unable to create \
+                     '/tmp/File exists/metadata/index.lock': \
+                     Read-only file system."
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_staging_index_lock_collision(&read_only));
+        assert!(!is_busy_retryable(&read_only));
+
+        // Basename and reason split across lines must not match.
+        let split = NbError::CommandFailed {
+            command: "git add -A".to_string(),
+            stderr: "fatal: Unable to create '/nb/.git/index.lock'\n\
+                     error: File exists elsewhere"
+                .to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_staging_index_lock_collision(&split));
+    }
+
+    #[test]
+    fn other_command_failures_pass_through_and_are_not_retryable() {
+        let err = NbError::CommandFailed {
+            command: "git rev-parse HEAD".to_string(),
+            stderr: "fatal: ambiguous argument".to_string(),
+            exit_code: Some(128),
+        };
+        assert!(!is_busy_retryable(&err));
+        assert!(present_nb_error(&err).contains("exit 128"));
+    }
+
+    #[test]
+    fn dirty_baseline_hint_mentions_concurrent_writers() {
+        let presented = present_nb_error(&NbError::DirtyBaseline {
+            guidance: "commit or clean first".to_string(),
+        });
+        assert!(
+            presented.contains("another session may be writing"),
+            "concurrent-writer clause expected: {presented}"
+        );
+        assert!(is_busy_retryable(&NbError::DirtyBaseline {
+            guidance: "g".to_string()
+        }));
+    }
+
+    #[test]
+    fn genuine_conflicts_are_not_retryable() {
+        let err = NbError::FingerprintMismatch {
+            target: crate::nb::NoteTarget::selector("nb:f/1.md"),
+            guidance: "re-read and retry".to_string(),
+        };
+        assert!(!is_busy_retryable(&err));
     }
 }

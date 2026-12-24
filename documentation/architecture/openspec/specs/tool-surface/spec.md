@@ -23,7 +23,7 @@ SHALL carry document-level `eol` + `has_final_eol` (no per-line terminator) and
 numeric `.index` `selector` + `numeric_id` alongside `path`; the
 `search_note_lines` envelope SHALL carry plain-`String` hit `text` with no EOL
 fields and no `numeric_id` (upstream exposes neither on that type), per the
-`nb-api-0-4-wire` capability.
+`text-first-wire` capability.
 
 The multiplexed `nb` tool SHALL remain as the compact/backcompat compatibility
 surface for the retained subcommands only. Both surfaces SHALL produce identical results for equivalent operations.

@@ -1,5 +1,6 @@
 //! Stdio transport, schema, help, dispatch, and pure-CLI-read regressions.
 
+mod contention;
 mod dispatch;
 mod harness;
 mod host_contract;

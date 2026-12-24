@@ -52,42 +52,9 @@ fn serve_count(body: String, count: usize) -> u16 {
     port
 }
 
-const STUB_PANDOC_SCRIPT: &str = r#"#!/bin/bash
-expected="--sandbox --from html --to markdown --wrap=preserve"
-if [ "$*" != "$expected" ]; then
-  echo "unexpected argv: $*" >&2
-  exit 3
-fi
-content=$(cat)
-content=${content//<h1>/# }
-content=${content//<\/h1>/$'\n\n'}
-content=${content//<p>/}
-content=${content//<\/p>/$'\n'}
-content=${content//<html>/}
-content=${content//<\/html>/}
-content=${content//<body>/}
-content=${content//<\/body>/}
-printf '%s' "$content"
-"#;
-
 const STUB_CONVERTED: &str = "# Converted Heading\n\nbody text\n";
 const CONVERT_FIXTURE_HTML: &str =
     "<html><body><h1>Converted Heading</h1><p>body text</p></body></html>";
-
-/// Install the stub `pandoc` (designated converter implementing
-/// the fixed upstream argv contract) and return its directory.
-#[cfg(unix)]
-fn stub_pandoc_dir(env: &HermeticEnv) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = env.env.working_dir().join("stub-bin");
-    fs::create_dir_all(&dir).unwrap();
-    let script = dir.join("pandoc");
-    fs::write(&script, STUB_PANDOC_SCRIPT).unwrap();
-    let mut perms = fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).unwrap();
-    dir
-}
 
 fn path_prepending(dir: &std::path::Path) -> String {
     let inherited = std::env::var("PATH").unwrap_or_default();
