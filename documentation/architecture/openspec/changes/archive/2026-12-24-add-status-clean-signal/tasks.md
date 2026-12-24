@@ -13,5 +13,5 @@
 
 ## 2. Release
 
-- [ ] 2.1 Tier-1 approval, then sync this delta and archive
-  this change in the approved order
+- [x] 2.1 Tier-1 approval (reviews/22), then sync this delta
+  and archive this change in the approved order
