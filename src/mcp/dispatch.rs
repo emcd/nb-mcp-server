@@ -13,7 +13,7 @@ use super::envelopes::{
 };
 use super::errors::{
     entries_result, nb_error_result, notebooks_result, outcome_result,
-    parse_fingerprint, show_result, tasks_result, text_result,
+    parse_fingerprint, show_result, status_result, tasks_result,
     todo_shaped_add_rejection, todo_shaped_content, todos_result, tool_error,
 };
 
@@ -64,10 +64,13 @@ impl McpServer {
         let result = match subcommand {
             "status" => {
                 let args: StatusArgs = parse_or_return!(StatusArgs, call.args);
-                text_result(
+                status_result(
                     self.nb
                         .show_notebook_status(args.notebook.as_deref())
                         .await,
+                    args.notebook
+                        .as_deref()
+                        .or(self.default_notebook.as_deref()),
                 )
             },
             "notebooks" => notebooks_result(
@@ -378,7 +381,12 @@ impl McpServer {
         let _guard = self.dispatch_lock.clone().lock_owned().await;
         let result =
             self.nb.show_notebook_status(args.notebook.as_deref()).await;
-        Ok(text_result(result))
+        Ok(status_result(
+            result,
+            args.notebook
+                .as_deref()
+                .or(self.default_notebook.as_deref()),
+        ))
     }
 
     pub(crate) async fn dispatch_notebooks(

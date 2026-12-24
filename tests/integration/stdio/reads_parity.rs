@@ -17,6 +17,52 @@ fn first_class_status_works() {
 }
 
 #[test]
+fn status_clean_notebook_renders_owned_clean_signal() {
+    let env = hermetic_env();
+    let mut server = start_server(&env);
+    let expected = format!("{TEST_NOTEBOOK}: clean");
+    let first_class = server.call_first_class("status", json!({}));
+    assert!(!is_tool_error(&first_class), "response: {first_class}");
+    assert_eq!(tool_text(&first_class), expected);
+    let multiplexed = server.call_nb("nb.status", json!({}));
+    assert!(!is_tool_error(&multiplexed), "response: {multiplexed}");
+    assert_eq!(tool_text(&multiplexed), expected);
+}
+
+#[test]
+fn status_missing_notebook_is_typed_error_and_creates_nothing() {
+    let env = hermetic_env();
+    let mut server = start_server(&env);
+    for (label, response) in [
+        (
+            "first-class",
+            server.call_first_class(
+                "status",
+                json!({"notebook": "status-missing-notebook"}),
+            ),
+        ),
+        (
+            "multiplexed",
+            server.call_nb(
+                "nb.status",
+                json!({"notebook": "status-missing-notebook"}),
+            ),
+        ),
+    ] {
+        assert!(is_tool_error(&response), "{label}: {response}");
+        assert!(
+            tool_text(&response).contains("status-missing-notebook"),
+            "{label} typed error names the notebook; got: {}",
+            tool_text(&response)
+        );
+    }
+    assert!(
+        !env.env.nb_dir().join("status-missing-notebook").exists(),
+        "status on a missing notebook must create nothing"
+    );
+}
+
+#[test]
 fn first_class_notebooks_works() {
     let env = hermetic_env();
     let mut server = start_server(&env);

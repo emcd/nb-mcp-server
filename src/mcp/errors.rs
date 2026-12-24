@@ -117,18 +117,6 @@ pub(crate) fn todo_shaped_add_rejection() -> CallToolResult {
     )
 }
 
-/// Present a `Result<String, NbError>` (reads) as a text tool result.
-pub(crate) fn text_result(result: Result<String, NbError>) -> CallToolResult {
-    match result {
-        Ok(output) => {
-            CallToolResult::success(vec![ContentBlock::text(output)])
-        },
-        Err(err) => CallToolResult::error(vec![ContentBlock::text(
-            present_nb_error(&err),
-        )]),
-    }
-}
-
 /// Present a `Result<CommitOutcome, NbError>` as a structured JSON tool result.
 pub(crate) fn outcome_result(
     result: Result<CommitOutcome, NbError>,
@@ -147,6 +135,32 @@ pub(crate) fn show_result(
 ) -> CallToolResult {
     match result {
         Ok(shown) => json_success(&ShowEnvelope::from_show(shown)),
+        Err(err) => CallToolResult::error(vec![ContentBlock::text(
+            present_nb_error(&err),
+        )]),
+    }
+}
+
+/// Present a `Result<String, NbError>` notebook status (porcelain)
+/// as text. A healthy notebook has empty porcelain, which renders
+/// the owned clean signal naming the notebook (`{name}: clean`)
+/// instead of an empty success; dirty porcelain and the upstream
+/// index-only annotation pass through unchanged.
+pub(crate) fn status_result(
+    result: Result<String, NbError>,
+    notebook: Option<&str>,
+) -> CallToolResult {
+    match result {
+        Ok(output) if output.trim().is_empty() => {
+            let signal = match notebook {
+                Some(name) => format!("{name}: clean"),
+                None => "clean".to_string(),
+            };
+            CallToolResult::success(vec![ContentBlock::text(signal)])
+        },
+        Ok(output) => {
+            CallToolResult::success(vec![ContentBlock::text(output)])
+        },
         Err(err) => CallToolResult::error(vec![ContentBlock::text(
             present_nb_error(&err),
         )]),

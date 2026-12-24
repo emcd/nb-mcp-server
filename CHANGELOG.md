@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.2] - 2026-12-24
+
+### Changed
+
+- `status` on a healthy notebook now renders the owned clean
+  signal (`<notebook>: clean`) instead of an empty success;
+  dirty notebooks still return porcelain lines. Tool
+  descriptions document the output shape (per-notebook worktree
+  status only).
+
 ## [0.18.1] - 2026-12-23
 
 ### Changed

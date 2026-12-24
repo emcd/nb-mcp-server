@@ -71,7 +71,7 @@ nb(command: string, args: object)
 | Command | Description | Key Parameters |
 |---------|-------------|----------------|
 | `nb.notebooks` | List available notebooks | — |
-| `nb.status` | Show current notebook and stats | — |
+| `nb.status` | Show notebook worktree status (porcelain when dirty; `<notebook>: clean` when healthy) | — |
 
 #### Introspection
 
@@ -297,7 +297,7 @@ For MVP, defer image support. When added later:
 - `nb.folders` — list folders
 - `nb.mkdir` — create folder
 - `nb.notebooks` — list notebooks
-- `nb.status` — current notebook info
+- `nb.status` — notebook worktree status (porcelain when dirty; `<notebook>: clean` when healthy)
 
 **Meta**
 - `nb.help` — schemas and usage

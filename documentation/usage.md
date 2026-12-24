@@ -68,7 +68,7 @@ the backcompat surface for the retained commands.
 | `nb.folders` | List folders | `parent` (one typed line per folder; `[]` when empty) |
 | `nb.mkdir` | Create folder | `path` |
 | `nb.notebooks` | List notebooks only | (none; one name per line, server default annotated `(default)`) |
-| `nb.status` | Notebook info | (none) |
+| `nb.status` | Notebook worktree status | (none; porcelain lines when dirty, `<notebook>: clean` when healthy) |
 
 ## Examples
 

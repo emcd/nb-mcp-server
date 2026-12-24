@@ -46,7 +46,7 @@ pub(crate) fn help_tool(
                 "First-class tools: add, show, delete, move, list, search, todo, do, undo, tasks, todos, bookmark, folders, mkdir, import, status, notebooks, replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags, show_note_lines, search_note_lines. These expose typed schemas directly and bypass the multiplexed command dispatch. Some clients may display these with server-prefixed names (e.g., nb_add)."
             ],
             "commands": [
-                {"command": "nb.status", "description": "Show current notebook and stats"},
+                {"command": "nb.status", "description": "Show notebook worktree status (porcelain lines when dirty; `<notebook>: clean` when healthy)"},
                 {"command": "nb.notebooks", "description": "List available notebooks (list-only; no add/delete in MCP)"},
                 {"command": "nb.add", "description": "Create a new note (DocumentKind::Note; not todos — use `todo`)"},
                 {"command": "nb.show", "description": "Read a note's content (structured envelope)"},
@@ -65,7 +65,7 @@ pub(crate) fn help_tool(
                 {"command": "nb.import", "description": "Import a file or URL into notebook (folder required by default; URL needs --allow-network; convert applies to URLs only)"},
             ],
             "first_class_tools": [
-                {"tool": "status", "description": "Show current notebook and stats"},
+                {"tool": "status", "description": "Show notebook worktree status (porcelain lines when dirty; `<notebook>: clean` when healthy)"},
                 {"tool": "notebooks", "description": "List available notebooks"},
                 {"tool": "add", "description": "Create a new note (DocumentKind::Note; not todos — use `todo`)"},
                 {"tool": "show", "description": "Read a note's content (structured envelope)"},
@@ -97,7 +97,7 @@ pub(crate) fn help_tool(
         }),
         "nb.status" => command_help(
             "nb.status",
-            "Show notebook status",
+            "Show a notebook's Git worktree status: porcelain lines for each dirty path, or `<notebook>: clean` when healthy (per-notebook worktree state only).",
             json_schema_for::<StatusArgs>(),
         ),
         "nb.add" => command_help(
@@ -183,7 +183,7 @@ pub(crate) fn help_tool(
         // First-class tool help.
         "status" => first_class_help(
             "status",
-            "Show current notebook and stats.",
+            "Show a notebook's Git worktree status: porcelain lines for each dirty path, or `<notebook>: clean` when healthy (per-notebook worktree state only).",
             json_schema_for::<StatusArgs>(),
         ),
         "notebooks" => first_class_help(

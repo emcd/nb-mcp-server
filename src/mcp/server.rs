@@ -103,7 +103,10 @@ impl McpServer {
         self.dispatch_list(args).await
     }
 
-    #[tool(name = "status", description = "Show current notebook and stats.")]
+    #[tool(
+        name = "status",
+        description = "Show a notebook's Git worktree status: porcelain lines for each dirty path, or `<notebook>: clean` when healthy (per-notebook worktree state only)."
+    )]
     async fn nb_status(
         &self,
         Parameters(args): Parameters<StatusArgs>,
