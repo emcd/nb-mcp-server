@@ -1,9 +1,12 @@
 name: local-releaser
 
-# Consumer-owned release gates for the template `custom-release` job:
-# nb-provisioned release test matrix (live-nb coverage the shared
-# release gates cannot provide) plus package verification. Never
-# overwritten by template updates (_skip_if_exists).
+# Consumer-owned release gates and publishing for the template
+# `custom-release` job: nb-provisioned release test matrix
+# (live-nb coverage the shared release gates cannot provide),
+# package verification, and the project binary/MCPB publishing
+# jobs. Kept here so the generated releaser.yaml stays a thin
+# template render. Never overwritten by template updates
+# (_skip_if_exists).
 on:
   workflow_call:
     inputs:
@@ -15,6 +18,11 @@ on:
         description: 'Cargo profile to gate: dev or release.'
         required: true
         type: string
+      dry-run:
+        description: 'Skip actual publishing (test build only).'
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -84,3 +92,307 @@ jobs:
 
       - name: Dry-Run Publish
         run: cargo publish --dry-run --locked
+
+  build-binaries:
+    needs: [matrix-test-release, package-verify]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set Up Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add Target
+        env:
+          TARGET_TRIPLE: ${{ matrix.platform.target }}
+        run: rustup target add "${TARGET_TRIPLE}"
+        shell: bash
+
+      - name: Generate Lockfile If Missing
+        run: test -f Cargo.lock || cargo generate-lockfile
+        shell: bash
+
+      - name: Build Release Binary
+        run: cargo build --release --locked
+
+      - name: Determine Binary Name
+        id: binary
+        shell: bash
+        env:
+          BINARY_TARGET: ${{ matrix.platform.target }}
+          BINARY_OS: ${{ matrix.platform.os }}
+        run: |
+          set -eu
+          target="${BINARY_TARGET}"
+          if [[ "${BINARY_OS}" == "windows" ]]; then
+            binary_name="nb-mcp-${target}.exe"
+            cp "target/release/nb-mcp.exe" "${binary_name}"
+          else
+            binary_name="nb-mcp-${target}"
+            cp "target/release/nb-mcp" "${binary_name}"
+          fi
+          echo "name=${binary_name}" >>${GITHUB_OUTPUT}
+
+      - name: Upload Binary Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.platform.os }}-${{ matrix.platform.cpu }}
+          path: ${{ steps.binary.outputs.name }}
+
+  build-mcpb:
+    needs: [build-binaries]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.platform.runner }}
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download Binary Artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: binary-${{ matrix.platform.os }}-${{ matrix.platform.cpu }}
+          path: artifacts
+
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      - name: Install MCPB CLI
+        # Pinned to 2.1.2. Do not bump to a newer version until it includes
+        # mcpb#204 (EOCD comment_length fix for `mcpb sign`); the released
+        # 2.1.2 signer produces bundles Claude Desktop rejects.
+        run: npm install --global @anthropic-ai/mcpb@2.1.2
+
+      - name: Build MCPB Bundle
+        id: mcpb
+        shell: bash
+        env:
+          BINARY_TARGET: ${{ matrix.platform.target }}
+          BINARY_OS: ${{ matrix.platform.os }}
+        run: |
+          set -eu
+          target="${BINARY_TARGET}"
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          fi
+          manifest_version="0.4"
+          bundle_dir="mcpb-bundle"
+          mkdir -p "${bundle_dir}/server"
+          if [[ "${BINARY_OS}" == "windows" ]]; then
+            source_binary="artifacts/nb-mcp-${target}.exe"
+            binary_name="nb-mcp.exe"
+          else
+            source_binary="artifacts/nb-mcp-${target}"
+            binary_name="nb-mcp"
+          fi
+          cp "${source_binary}" "${bundle_dir}/server/${binary_name}"
+          cat >"${bundle_dir}/manifest.json" <<EOF
+          {
+            "manifest_version": "${manifest_version}",
+            "name": "nb-mcp-server",
+            "display_name": "nb-mcp-server",
+            "version": "${version}",
+            "description": "MCP server for nb notebooks, offering LLM-friendly tools for note-taking",
+            "author": {
+              "name": "emcd"
+            },
+            "server": {
+              "type": "binary",
+              "entry_point": "server/${binary_name}",
+              "mcp_config": {
+                "command": "\${__dirname}/server/${binary_name}",
+                "args": [],
+                "env": {}
+              }
+            },
+            "license": "Apache-2.0"
+          }
+          EOF
+          bundle_file="nb-mcp-server-${version}-${target}.mcpb"
+          mcpb validate "${bundle_dir}/manifest.json"
+          mcpb pack "${bundle_dir}" "${bundle_file}"
+          echo "file=${bundle_file}" >>${GITHUB_OUTPUT}
+
+      - name: Upload MCPB Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcpb-${{ matrix.platform.os }}-${{ matrix.platform.cpu }}
+          path: ${{ steps.mcpb.outputs.file }}
+
+  publish-github:
+    if: ${{ !inputs.dry-run && startsWith(github.ref, 'refs/tags/') }}
+    needs: [build-binaries, build-mcpb]
+    runs-on: ubuntu-latest
+    permissions:
+      artifact-metadata: write
+      attestations: write
+      contents: write
+      id-token: write
+    steps:
+
+      - name: Check Out
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download All Binaries
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: binary-*
+          merge-multiple: true
+
+      - name: Download All MCPB Bundles
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: mcpb-*
+          merge-multiple: true
+
+      - name: Generate Checksums
+        working-directory: artifacts
+        run: |
+          shopt -s nullglob
+          sha256sum nb-mcp-* *.mcpb >SHA256SUMS.txt
+
+      - name: Attest Build Provenance
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            artifacts/SHA256SUMS.txt
+            artifacts/nb-mcp-*
+            artifacts/*.mcpb
+
+      - name: Stage Attestation Bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -eu
+          cp "${BUNDLE_PATH}" "artifacts/nb-mcp-provenance.sigstore.json"
+
+      - name: Create Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create \
+            --repo "${GITHUB_REPOSITORY}" \
+            --generate-notes \
+            -- "${RELEASE_TAG}"
+
+      - name: Upload Release Artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload \
+            --repo "${GITHUB_REPOSITORY}" \
+            -- "${RELEASE_TAG}" \
+            artifacts/*
+
+  publish-mcp-registry:
+    if: ${{ !inputs.dry-run && startsWith(github.ref, 'refs/tags/') }}
+    needs: [build-mcpb, publish-github]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+
+      - name: Download MCPB Bundles
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: mcpb-*
+          merge-multiple: true
+
+      - name: Generate server.json
+        shell: python
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          import glob
+          import hashlib
+          import json
+          import os
+          import sys
+
+          files = sorted(glob.glob("artifacts/*.mcpb"))
+          if not files:
+              sys.exit("No MCPB artifacts found.")
+
+          repo = os.environ["REPOSITORY"]
+          ref = os.environ["REF_NAME"]
+          owner = os.environ["OWNER"]
+          version = ref[1:] if ref.startswith("v") else ref
+
+          packages = []
+          for path in files:
+              filename = os.path.basename(path)
+              with open(path, "rb") as handle:
+                  sha256 = hashlib.sha256(handle.read()).hexdigest()
+              packages.append(
+                  {
+                      "registryType": "mcpb",
+                      "identifier": (
+                          f"https://github.com/{repo}/releases/download/"
+                          f"{ref}/{filename}"
+                      ),
+                      "fileSha256": sha256,
+                      "transport": {"type": "stdio"},
+                  }
+              )
+
+          server = {
+              "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+              "name": f"io.github.{owner}/nb-mcp-server",
+              "title": "nb-mcp-server",
+              "description": (
+                  "MCP server for nb notebooks, offering LLM-friendly tools for note-taking"
+              ),
+              "repository": {"url": f"https://github.com/{repo}", "source": "github"},
+              "version": version,
+              "packages": packages,
+          }
+
+          with open("server.json", "w", encoding="utf-8") as handle:
+              json.dump(server, handle, indent=2)
+              handle.write("\n")
+
+      - name: Install MCP Publisher
+        run: |
+          set -eu
+          mkdir -p "${HOME}/.local/bin"
+          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" \
+            | tar xz mcp-publisher
+          mv mcp-publisher "${HOME}/.local/bin/"
+          echo "${HOME}/.local/bin" >>${GITHUB_PATH}
+
+      - name: Authenticate with Registry
+        run: mcp-publisher login github-oidc
+
+      - name: Publish to MCP Registry
+        run: mcp-publisher publish server.json
