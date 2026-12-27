@@ -1419,6 +1419,8 @@ name = "nb-mcp-server"
 version = "0.18.3"
 dependencies = [
  "anyhow",
+ "base64",
+ "blake3",
  "nb-api",
  "regex",
  "rmcp",

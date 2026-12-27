@@ -3,7 +3,10 @@
 use std::path::Path;
 
 use anyhow::Result;
-use rmcp::{ErrorData as McpError, model::CallToolResult};
+use rmcp::{
+    ErrorData as McpError,
+    model::{CallToolResult, ContentBlock},
+};
 
 use crate::nb::{EntityKind, NbError, NoteTarget, PatternSyntax, TodoState};
 
@@ -24,6 +27,28 @@ use super::retry::{BUSY_MAX_RETRIES, busy_backoff, with_busy_retry};
 /// shape: local import refuses any `://` source).
 fn is_url_shaped(source: &str) -> bool {
     source.contains("://")
+}
+
+/// JSON metadata block for a successful `show_image` read. No
+/// LFS-backing claim is reported: raw bytes cannot distinguish a
+/// smudged payload from an ordinary identical file.
+fn image_metadata_json(
+    rel: &str,
+    mime_type: &str,
+    byte_length: usize,
+    width: Option<u32>,
+    height: Option<u32>,
+    bytes: &[u8],
+) -> String {
+    serde_json::json!({
+        "path": rel,
+        "mime_type": mime_type,
+        "byte_length": byte_length,
+        "fingerprint": super::image::fingerprint_hex(bytes),
+        "width": width,
+        "height": height,
+    })
+    .to_string()
 }
 
 use super::schemas::*;
@@ -185,6 +210,131 @@ impl McpServer {
             })
             .await;
         Ok(show_result(result))
+    }
+
+    pub(crate) async fn dispatch_show_image(
+        &self,
+        args: ShowImageArgs,
+    ) -> Result<CallToolResult, McpError> {
+        let guard = self.dispatch_lock.clone().lock_owned().await;
+        Ok(self.dispatch_show_image_locked(args, guard).await)
+    }
+
+    /// Opt-in image read under an already-acquired dispatch guard.
+    /// Paths-only routing with MCP-side bounds: fail-closed confined
+    /// stat precheck, gated raw hatch read, and post-read verification
+    /// before any encoding. Every failure emits diagnostic text only.
+    pub(crate) async fn dispatch_show_image_locked(
+        &self,
+        args: ShowImageArgs,
+        _guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> CallToolResult {
+        let rel = match super::image::qualify_image_input(&args.id) {
+            Ok(rel) => rel,
+            Err(message) => return tool_error(message),
+        };
+        let notebook = args.notebook.as_deref();
+        let not_found = || {
+            nb_error_result(NbError::NotFound {
+                selector: rel.clone(),
+            })
+        };
+        let oversize = |actual: u64| {
+            tool_error(format!(
+                "Image read refused: `{rel}` is {actual} bytes, exceeding the \
+                 {}-byte limit.\n\
+                 Hint: shrink or split the image locally, or retrieve it outside \
+                 MCP with the nb CLI.",
+                super::image::IMAGE_MAX_BYTES
+            ))
+        };
+        let root = match with_busy_retry(|| {
+            let nb = &self.nb;
+            async move { nb.show_notebook_path(notebook).await }
+        })
+        .await
+        {
+            Ok(root) => root,
+            Err(err) => return nb_error_result(err),
+        };
+        let root_canon = match root.canonicalize() {
+            Ok(path) => path,
+            Err(_) => return not_found(),
+        };
+        // Exact stat first (existence, symlink components, regular
+        // file, length) before any suffix or payload qualification:
+        // a missing literal path is NotFound even when its suffix
+        // would be unsupported, and no length is reported through a
+        // symlink component.
+        match super::image::stat_confined(&root_canon, &rel) {
+            Ok(_) => {},
+            Err(super::image::StatError::NotFound) => return not_found(),
+            Err(super::image::StatError::SymlinkComponent) => {
+                return tool_error(format!(
+                    "Invalid args for show_image.\n\
+                     Reason: `{}` traverses a symbolic link.\n\
+                     Hint: pass the real notebook-relative path of the stored file.",
+                    args.id
+                ));
+            },
+            Err(super::image::StatError::EscapesNotebook) => {
+                return tool_error(format!(
+                    "Invalid args for show_image.\n\
+                     Reason: `{}` resolves outside the notebook.\n\
+                     Hint: pass a path inside the notebook, such as `assets/img.png`.",
+                    args.id
+                ));
+            },
+            Err(super::image::StatError::NonRegular) => {
+                return tool_error(format!(
+                    "Invalid args for show_image.\n\
+                     Reason: `{rel}` is not a regular file.\n\
+                     Hint: pass the path of a stored image file."
+                ));
+            },
+            Err(super::image::StatError::Oversize(actual)) => {
+                return oversize(actual);
+            },
+        }
+        let bytes = match with_busy_retry(|| {
+            let nb = &self.nb;
+            let rel = rel.clone();
+            async move {
+                nb.read_note_source_bytes(NoteTarget::path(rel), notebook)
+                    .await
+            }
+        })
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(err) => return nb_error_result(err),
+        };
+        let suffix = super::image::final_suffix(&rel).unwrap_or_default();
+        let processed =
+            match super::image::process_payload(&rel, &suffix, &bytes) {
+                Ok(processed) => processed,
+                Err(message) => return tool_error(message),
+            };
+        let metadata = image_metadata_json(
+            &rel,
+            processed.mime_type,
+            bytes.len(),
+            processed.width,
+            processed.height,
+            &bytes,
+        );
+        if let Some(text) = processed.svg_text {
+            return CallToolResult::success(vec![
+                ContentBlock::text(metadata),
+                ContentBlock::text(text),
+            ]);
+        }
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        CallToolResult::success(vec![
+            ContentBlock::text(metadata),
+            ContentBlock::image(encoded, processed.mime_type),
+        ])
     }
 
     pub(crate) async fn dispatch_replace_note_body(

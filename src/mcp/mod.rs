@@ -4,10 +4,12 @@ mod dispatch;
 mod envelopes;
 mod errors;
 mod help;
+mod image;
 mod retry;
 mod router;
 mod schemas;
 mod server;
+mod svg;
 
 use std::sync::Arc;
 

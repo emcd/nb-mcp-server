@@ -138,6 +138,18 @@ pub(crate) struct ShowArgs {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ShowImageArgs {
+    /// Notebook-relative image path (for example `assets/img.png`); not a selector — numeric-id and title resolution are not supported. Alias `selector`.
+    #[serde(alias = "selector")]
+    pub(crate) id: String,
+    /// Bare notebook name to read from (uses default if not specified).
+    #[serde(default)]
+    #[schemars(with = "String")]
+    pub(crate) notebook: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DeleteArgs {
     /// Notebook selector, note ID, filename, title, or folder path to delete; not a filesystem path.
     #[serde(alias = "selector")]

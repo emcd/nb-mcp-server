@@ -14,6 +14,10 @@ const ADD_TOOL_DESCRIPTION: &str = "Create a new note (DocumentKind::Note). Do N
 /// registration literally. Keep the two in sync (see above).
 const TODO_TOOL_DESCRIPTION: &str = "Create a todo item (DocumentKind::Todo) with checkbox state and optional checklist tasks. Use this — not `add` — for anything with checkboxes or a Tasks section. The folder field is required by default; title is required; optional description/content and tasks[] create checklist items.";
 
+/// Shared `show_image` description; mirrors the
+/// `#[tool(name = "show_image")]` registration in substance.
+const SHOW_IMAGE_TOOL_DESCRIPTION: &str = "Read a stored image by notebook-relative path (id, alias selector; numeric-id and title resolution are not supported) as dual-channel content: a JSON metadata text block (path, mime_type, byte_length, b3: fingerprint, header width/height or null) plus a native ImageContent block for PNG/JPEG/WebP/GIF, or metadata plus the XML text block for SVG. Opt-in only; `show` and listings stay text-only. Bounded to 524288 raw bytes with typed refusals (oversize, Git LFS pointer, magic-byte mismatch); failures never emit partial images.";
+
 pub(crate) fn help_tool(
     params: HelpParams,
 ) -> Result<CallToolResult, McpError> {
@@ -36,6 +40,7 @@ pub(crate) fn help_tool(
                 "nb.search takes queries[] (required, non-empty; each query is a case-insensitive regular expression), plus mode: any (default OR) or all (AND). Invalid patterns fail typed with no partial results.",
                 "nb.list, nb.search, and nb.folders render one line per entry (selector | path | kind | #id; id omitted when unindexed) and [] for empty scopes.",
                 "nb.import: local files import verbatim (convert ignored); http(s) URLs require the server --allow-network flag (trusted URLs only) and convert requests HTML-to-Markdown conversion. Non-textual imports need LFS backing or --allow-nontextual-without-lfs; all imports cap at 10 MiB.",
+                "nb.show_image: id is a bare notebook-relative image path (numeric/title resolution not supported); qualified notebook:path inputs refuse — pass the path and the notebook argument separately. Responses pair JSON metadata with ImageContent (SVG as text); reads cap at 524288 raw bytes.",
                 "nb.todo requires title; optional description (alias content) maps to nb --description; optional tasks[] creates checklist items via repeated --task flags.",
                 "Compatibility aliases: note commands selector->id, nb.todo content->description, nb.folders folder->parent, nb.mkdir folder->path.",
                 "nb.tasks lists checklist items within todos, recursively by default; pass recursive:false to limit to the selected folder. nb.todos lists the todo containers themselves as summaries — use it, not nb.tasks, when you want the todos.",
@@ -43,7 +48,7 @@ pub(crate) fn help_tool(
                 "The legacy nb.edit command is removed in the nb-api 0.3 cutover. Use the direct body-aware tools replace_note_body, edit_note_substring, edit_note_lines, retitle_note, or edit_note_tags.",
                 "Body-aware tools (replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags) and line tools (show_note_lines, search_note_lines) are direct-only: they have no multiplexed aliases.",
                 "Call help with query 'nb.<command>' for exact command schemas.",
-                "First-class tools: add, show, delete, move, list, search, todo, do, undo, tasks, todos, bookmark, folders, mkdir, import, status, notebooks, replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags, show_note_lines, search_note_lines. These expose typed schemas directly and bypass the multiplexed command dispatch. Some clients may display these with server-prefixed names (e.g., nb_add)."
+                "First-class tools: add, show, show_image, delete, move, list, search, todo, do, undo, tasks, todos, bookmark, folders, mkdir, import, status, notebooks, replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags, show_note_lines, search_note_lines. These expose typed schemas directly and bypass the multiplexed command dispatch. Some clients may display these with server-prefixed names (e.g., nb_add)."
             ],
             "commands": [
                 {"command": "nb.status", "description": "Show notebook worktree status (porcelain lines when dirty; `<notebook>: clean` when healthy)"},
@@ -63,6 +68,7 @@ pub(crate) fn help_tool(
                 {"command": "nb.folders", "description": "List folders in notebook"},
                 {"command": "nb.mkdir", "description": "Create a folder"},
                 {"command": "nb.import", "description": "Import a file or URL into notebook (folder required by default; URL needs --allow-network; convert applies to URLs only)"},
+                {"command": "nb.show_image", "description": "Read a stored image by notebook-relative path (dual-channel metadata + ImageContent; SVG as text)"},
             ],
             "first_class_tools": [
                 {"tool": "status", "description": "Show notebook worktree status (porcelain lines when dirty; `<notebook>: clean` when healthy)"},
@@ -82,6 +88,7 @@ pub(crate) fn help_tool(
                 {"tool": "folders", "description": "List folders in notebook"},
                 {"tool": "mkdir", "description": "Create a folder"},
                 {"tool": "import", "description": "Import a file or URL into notebook (folder required by default; URL needs --allow-network; convert applies to URLs only)"},
+                {"tool": "show_image", "description": "Read a stored image by notebook-relative path (dual-channel metadata + ImageContent; SVG as text)"},
                 {"tool": "replace_note_body", "description": "Replace the entire note body (fingerprint required, plain UTF-8 text)"},
                 {"tool": "edit_note_substring", "description": "Replace occurrences of a text pattern in the body (plain UTF-8)"},
                 {"tool": "edit_note_lines", "description": "Apply a batch of disjoint anchored line edits"},
@@ -175,6 +182,11 @@ pub(crate) fn help_tool(
             "Import a file or URL into notebook. The folder field is required by default. URL sources require the server --allow-network flag and must come from trusted sources; convert requests HTML-to-Markdown conversion for URLs and is ignored for local files. Non-textual files need LFS backing or --allow-nontextual-without-lfs; all imports cap at 10 MiB.",
             json_schema_for::<ImportArgs>(),
         ),
+        "nb.show_image" => command_help(
+            "nb.show_image",
+            SHOW_IMAGE_TOOL_DESCRIPTION,
+            json_schema_for::<ShowImageArgs>(),
+        ),
         "nb.notebooks" => command_help(
             "nb.notebooks",
             "List available notebooks (list-only; notebook creation/deletion is not exposed via MCP)",
@@ -200,6 +212,11 @@ pub(crate) fn help_tool(
             "show",
             "Read a note's content as a text-first structured envelope (selector, path, kind, todo_state, title, tags, body, body_contiguous, fingerprint).",
             json_schema_for::<ShowArgs>(),
+        ),
+        "show_image" => first_class_help(
+            "show_image",
+            SHOW_IMAGE_TOOL_DESCRIPTION,
+            json_schema_for::<ShowImageArgs>(),
         ),
         "delete" => first_class_help(
             "delete",

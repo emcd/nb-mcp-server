@@ -103,10 +103,14 @@ decompress pixels.
 Reads SHALL be bounded before encoding by a fixed 524288-byte inclusive
 limit scoped to bytes admitted for encoding or return: a fail-closed
 stat precheck on the same resolved notebook and confined exact path
-(absolute, escaping, symlink-escaping, and nonregular targets refuse
-typed before any read; missing notebook or path refuses typed
-`NotFound` without creation or foreign size disclosure), and a
+(absolute, escaping, symlink-traversing, and nonregular targets refuse
+typed before any read or length report; missing notebook or path refuses typed
+`NotFound` without creation or foreign size disclosure; symlink
+components refuse before following or reporting any length), and a
 post-read length verification of every actual read before encoding.
+Existence and length checks SHALL precede suffix qualification: a
+missing literal path refuses `NotFound` even when its suffix would be
+unsupported.
 Oversize payloads SHALL refuse typed naming actual and maximum bytes
 with a CLI fallback hint, never truncating and emitting no partial
 content. After the read, Git LFS pointer detection SHALL take priority
@@ -116,9 +120,10 @@ case-insensitive) SHALL be exactly png/jpg/jpeg/webp/gif (raster,
 magic-verified; mismatch or unrecognized signature refuses typed) and
 svg; `svgz` and all other suffixes SHALL refuse typed. SVG SHALL return
 metadata plus its XML as text blocks under a narrow contract: strict
-UTF-8 and `<svg>` root recognition only, with no full-document
-well-formedness validation, returned inert with no rendering or
-external resolution; non-UTF-8 or non-SVG-root input SHALL refuse
+UTF-8 and a complete `<svg>` opening tag as the document root (prolog
+scanned once, doctype-subset comments inert) only, with no
+full-document well-formedness validation, returned inert with no
+rendering or external resolution; non-UTF-8 or non-SVG-root input SHALL refuse
 typed. A textual target SHALL refuse typed hinting `show`. `show` on a
 supported image format SHALL hint `show_image` in its refusal (suffix
 from the final path component for path inputs; for numeric-id inputs,

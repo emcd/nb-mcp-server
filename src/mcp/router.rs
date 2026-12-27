@@ -104,6 +104,11 @@ impl McpServer {
                     .await,
                 )
             },
+            "show_image" => {
+                let args: ShowImageArgs =
+                    parse_or_return!(ShowImageArgs, call.args);
+                self.dispatch_show_image_locked(args, dispatch_guard).await
+            },
             "edit" => {
                 return Ok(tool_error(
                     "Invalid command: edit was removed in the nb-api 0.3 cutover.\n\

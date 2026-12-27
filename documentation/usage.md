@@ -29,7 +29,7 @@ with a separate `notebook` argument.
 ### First-Class Tools
 
 The first-class tools below are the canonical interface, each with a
-typed schema: `add`, `show`, `delete`, `move`, `list`, `search`,
+typed schema: `add`, `show`, `show_image`, `delete`, `move`, `list`, `search`,
 `todo`, `do`, `undo`, `tasks`, `todos`, `bookmark`, `folders`, `mkdir`,
 `import`, `status`, `notebooks`, plus the body-aware tools
 `replace_note_body`, `edit_note_substring`, `edit_note_lines`,
@@ -44,10 +44,29 @@ the backcompat surface for the retained commands.
 |---------|-------------|---------------|
 | `nb.add` | Create a note | `title`, `content`, `tags[]`, `folder` required by default |
 | `nb.show` | Read a note (structured envelope) | `id` (alias: `selector`) |
+| `nb.show_image` | Read a stored image (metadata + `ImageContent`; SVG as text) | `id` (alias: `selector`) as a bare notebook-relative path (numeric/title resolution unsupported), optional `notebook` |
 | `nb.delete` | Delete a note | `id` (alias: `selector`) |
 | `nb.move` | Move or rename a note | `id` (alias: `selector`), `destination` |
 | `nb.list` | List notes | `folder`, `tags[]`, `limit` (one typed line per entry: `selector \| path \| kind \| #id`; `[]` when empty) |
 | `nb.search` | Full-text search | `queries[]` (required; each query is a case-insensitive regular expression), `mode` (`any` default, `all`), `tags[]` |
+
+### Reading images
+
+`show_image` is the opt-in image read; `show` and listings stay
+text-only, and `show` on a supported image format hints `show_image`.
+The `id` is a bare notebook-relative path (for example
+`assets/img.png`) — qualified `notebook:path` inputs refuse, and
+numeric-id/title resolution is not supported (use the listed or
+imported path). A successful raster read (PNG/JPEG/WebP/GIF) returns a
+JSON metadata text block (`path`, `mime_type`, `byte_length`, `b3:`
+fingerprint, header `width`/`height` or `null`) followed by a native
+MCP `ImageContent` block; SVG returns the metadata plus its XML as
+text (strict UTF-8 and `<svg>` root required, returned inert — no
+rendering or external resolution). Reads are bounded to 524288 raw
+bytes admitted for encoding: oversize payloads, un-smudged Git LFS
+pointers, and magic-byte mismatches refuse typed with no partial
+content. Write images today with `import` (existing LFS admission)
+and reference them from notes with Markdown image syntax.
 
 ### Todos
 

@@ -60,6 +60,10 @@ tracing-appender = "0.2"
 # Text processing
 regex = "1.0"
 
+# Image payloads for show_image (digest + transport encoding)
+blake3 = "1"
+base64 = "0.23"
+
 [features]
 # Live-nb suite: tests driving a real `nb` binary through
 # `nb_api::testing::NbTestEnv`. Explicitly selected (never default)
@@ -71,3 +75,6 @@ live-nb = []
 [dev-dependencies]
 # nb API testing fixture, only used by integration suites that need real-nb semantics
 nb-api = { version = "0.6.1", features = ["schemars", "testing"] }
+# Exact payload assertions in show_image integration tests
+base64 = "0.23"
+blake3 = "1"

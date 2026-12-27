@@ -102,9 +102,18 @@ bounded reader in nb-api.
 
 Mechanics, all fail-closed: stat and hatch use the same resolved notebook
 and the same confined exact path (absolute, escaping (`..` after
-normalization), symlink-resolved-outside, and nonregular targets refuse
-typed before any read; missing notebook or path refuses typed `NotFound`
-without creating anything and without disclosing foreign sizes). The
+normalization), any symlink component, and nonregular targets refuse
+typed before any read — symlink components are rejected root-to-leaf
+before anything is followed or any length is reported, both `/` and
+`\` split components on every platform (Windows prefixes and rooted
+components refuse), canonical containment is re-verified before any
+size result as defense in depth (covering junctions), lengths compare
+as `u64` without narrowing, and the final no-follow metadata is reused
+instead of a second following call; missing notebook or path refuses
+typed `NotFound` without creating anything and without disclosing
+foreign sizes). Existence and length checks precede suffix
+qualification: a missing literal path is `NotFound` even when its
+suffix would be unsupported. The
 precheck must establish a regular-file length at or under the limit or
 the call refuses without reading. Every actual read is then postchecked
 (byte length at or under the limit) before any encoding. Refusals name
@@ -128,9 +137,11 @@ verify refuse as unrecognized signature.
 
 SVG is the explicit exception to the generic text refusal: it returns
 metadata plus its XML as a text block (see D5). The SVG contract is
-narrow by design: strict UTF-8 plus a textual root-element scan
-(optional declaration, comments, or doctype text, then local name
-`svg`) — and nothing more. There is NO full-document well-formedness
+narrow by design: strict UTF-8 plus a single prolog scan (optional
+declaration, comments, or one doctype — internal-subset comments and
+processing instructions skipped whole, quotes respected — then a
+complete `<svg ...>` opening tag, terminator outside quotes required)
+— and nothing more. There is NO full-document well-formedness
 validation: mismatched or missing closing tags pass the root scan and
 are returned inert (pinned case: `<svg><g></svg>` is accepted as text;
 no rendering and no external resolution ever occur — DTDs are never

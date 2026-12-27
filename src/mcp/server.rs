@@ -35,7 +35,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = r#"nb note-taking tool. Invoke with {"command":"nb.<subcommand>","args":{...}} and pass args as a JSON object (stringified JSON is not accepted). Unknown args are rejected. This is a curated wrapper (not a 1:1 map of nb CLI flags). New note commands require folder by default; use nb.mkdir to create folders and nb.folders to list them. notebook must be a bare notebook name; use folder for folders and id/selector for notes. Note-targeting commands accept id (alias: selector); returned identifiers are nb selectors, not repo filesystem paths. nb.list renders one line per entry (selector | path | kind | #id); empty scopes return []. nb.search queries are regexes (case-insensitive) with optional mode any|all. nb.import of a URL requires --allow-network (trusted URLs only); convert applies only to URL sources. Commands: status, add, show, delete, move, list, search, todo, do, undo, tasks, todos, bookmark, folders, mkdir, notebooks, import. The legacy edit command is removed; use the direct body-aware tools (replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags) and line tools (show_note_lines, search_note_lines). Use `help` for exact schemas."#
+        description = r#"nb note-taking tool. Invoke with {"command":"nb.<subcommand>","args":{...}} and pass args as a JSON object (stringified JSON is not accepted). Unknown args are rejected. This is a curated wrapper (not a 1:1 map of nb CLI flags). New note commands require folder by default; use nb.mkdir to create folders and nb.folders to list them. notebook must be a bare notebook name; use folder for folders and id/selector for notes. Note-targeting commands accept id (alias: selector); returned identifiers are nb selectors, not repo filesystem paths. nb.list renders one line per entry (selector | path | kind | #id); empty scopes return []. nb.search queries are regexes (case-insensitive) with optional mode any|all. nb.import of a URL requires --allow-network (trusted URLs only); convert applies only to URL sources. Commands: status, add, show, delete, move, list, search, todo, do, undo, tasks, todos, bookmark, folders, mkdir, notebooks, import, show_image. The legacy edit command is removed; use the direct body-aware tools (replace_note_body, edit_note_substring, edit_note_lines, retitle_note, edit_note_tags) and line tools (show_note_lines, search_note_lines). Use `help` for exact schemas."#
     )]
     async fn nb(
         &self,
@@ -131,6 +131,17 @@ impl McpServer {
         Parameters(args): Parameters<ShowArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.dispatch_show(args).await
+    }
+
+    #[tool(
+        name = "show_image",
+        description = "Read a stored image as dual-channel MCP content: a JSON metadata text block (path, mime_type, byte_length, b3: fingerprint, header width/height or null) plus a native ImageContent block for PNG/JPEG/WebP/GIF, or the XML text block for SVG. Opt-in only; `show` and listings stay text-only. Takes a notebook-relative path as id (alias: selector) — numeric-id and title resolution are not supported — plus optional notebook. Bounded to 524288 raw bytes with typed refusals (oversize, Git LFS pointer, magic-byte mismatch); failures never emit partial images."
+    )]
+    async fn nb_show_image(
+        &self,
+        Parameters(args): Parameters<ShowImageArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        self.dispatch_show_image(args).await
     }
 
     #[tool(
@@ -323,7 +334,9 @@ impl rmcp::ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "MCP server for nb notebooks with typed tools for LLM-friendly note-taking. \
-             Handles markdown escaping and notebook qualification automatically.",
+             Handles markdown escaping and notebook qualification automatically. \
+             Exception: `show_image` takes a bare notebook-relative path as its id, \
+             not a selector — numeric-id and title resolution are not supported there.",
         )
     }
 }

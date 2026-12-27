@@ -431,13 +431,36 @@ pub(crate) fn present_nb_error(err: &NbError) -> String {
         NbError::UnsupportedShowTarget {
             selector,
             actual_type,
-        } => format!(
-            "Invalid args for show.\n\
-             Reason: selector `{selector}` resolved to a non-textual type \
-             ({actual_type}); `show` reads text notes only.\n\
-             Hint: for folders use `folders` or `list`; for other non-text \
-             types there is no MCP read operation in this release."
-        ),
+        } => {
+            // Folder targets keep the folders hint even when the
+            // folder name carries an image-like suffix (`folder.png`).
+            let hint = if actual_type == "folder" {
+                "Hint: for folders use `folders` or `list`; for other \
+                 non-text types there is no MCP read operation in this \
+                 release."
+                    .to_string()
+            } else {
+                match super::image::show_hint_suffix(selector, actual_type) {
+                    Some(suffix)
+                        if super::image::is_supported_image_suffix(&suffix) =>
+                    {
+                        "Hint: this target is an image; read it with \
+                         `show_image` using its listed or imported path."
+                            .to_string()
+                    },
+                    _ => "Hint: for folders use `folders` or `list`; for other \
+                         non-text types there is no MCP read operation in this \
+                         release."
+                        .to_string(),
+                }
+            };
+            format!(
+                "Invalid args for show.\n\
+                 Reason: selector `{selector}` resolved to a non-textual type \
+                 ({actual_type}); `show` reads text notes only.\n\
+                 {hint}"
+            )
+        },
         NbError::DuplicateTitleHeading { title, heading } => format!(
             "Invalid args for add.\n\
              Reason: title `{title}` duplicates the first H1 heading in content \
@@ -888,6 +911,37 @@ mod tests {
         // nb-api already waited its full gate budget before
         // refusing, so the dispatch layer must not re-wait.
         assert!(!is_busy_retryable(&err));
+    }
+
+    #[test]
+    fn show_hint_numeric_and_dotted_cases() {
+        // Single-token actual_type from a numeric selector.
+        let png_numeric = present_nb_error(&NbError::UnsupportedShowTarget {
+            selector: "probe:assets/1".to_string(),
+            actual_type: "png".to_string(),
+        });
+        assert!(
+            png_numeric.contains("`show_image`"),
+            "numeric png hints show_image: {png_numeric}"
+        );
+        // Dotted remainder: last suffix of actual_type decides.
+        let dotted = present_nb_error(&NbError::UnsupportedShowTarget {
+            selector: "probe:assets/2".to_string(),
+            actual_type: "with.dots/img.v2.png".to_string(),
+        });
+        assert!(
+            dotted.contains("`show_image`"),
+            "dotted remainder png hints: {dotted}"
+        );
+        // Unsupported numeric types keep the generic refusal.
+        let bmp_numeric = present_nb_error(&NbError::UnsupportedShowTarget {
+            selector: "probe:assets/3".to_string(),
+            actual_type: "bmp".to_string(),
+        });
+        assert!(
+            !bmp_numeric.contains("show_image"),
+            "numeric bmp has no dead-end hint: {bmp_numeric}"
+        );
     }
 
     #[test]
