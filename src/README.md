@@ -205,7 +205,10 @@ and `IndexLockTimeout` (retry later; nothing mutated):
   is dirty; the caller should commit or clean it first.
 - `IndeterminateCommit` / `RecoveryRequired`: the caller must not
   auto-retry; inspect HEAD/status before acting.
-- `GateTimeout`: the notebook is busy; retry later.
+- `GateTimeout`: the notebook is busy; retry later. The
+  `cross-process` gate label (another process held the
+  transaction lock past the gate timeout) renders as a
+  transaction-lock busy diagnostic.
 - `PathCollision` / `PathIgnored` / `UnsupportedStructure` /
   `PlanValidation`: surface the specific path/plan guidance.
 

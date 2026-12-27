@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.18.3] - 2026-12-27
+
+### Changed
+
+- Raised the `nb-api` floor to `0.6.1`: cooperating nb-api
+  processes now serialize commits across processes on an OS
+  advisory lock (`nb-api-transaction.lock` in the Git common
+  directory; exclusive for commits, shared for gated native
+  sections), so per-session servers on one notebook no longer
+  collide at staging when they arrive simultaneously. No API
+  changes; MCP tool schemas are unchanged. Inherited behavior:
+  gated operations (including gated reads) now create/open
+  that lockfile and refuse with an Io error if the Git
+  directory denies it, even uncontended; the lockfile is
+  never written or unlinked by the library. A
+  `GateTimeout` carrying the new `"cross-process"` gate label
+  renders as a transaction-lock busy diagnostic and is not
+  retried at the dispatch layer (nb-api already waited its
+  full gate budget before refusing). The bounded dispatch
+  retry from 0.18.2 remains as defense-in-depth for
+  non-cooperating holders and mixed old/new process pairs,
+  which degrade to the pre-lock contention residuals.
+
 ## [0.18.2] - 2026-12-24
 
 ### Changed

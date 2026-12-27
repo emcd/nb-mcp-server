@@ -415,7 +415,10 @@ pub(crate) fn is_staging_index_lock_collision(err: &NbError) -> bool {
 /// transient cross-process contention that clears on its own.
 /// Unknown-outcome errors (`IndeterminateCommit`,
 /// `RecoveryRequired`) and genuine conflicts (stale fingerprints,
-/// anchors, validation) are never retried.
+/// anchors, validation) are never retried. `GateTimeout` is not
+/// retried either, on any gate label: nb-api already waited its
+/// full gate budget (including the cross-process transaction
+/// lock queue) before refusing.
 pub(crate) fn is_busy_retryable(err: &NbError) -> bool {
     matches!(
         err,
@@ -520,6 +523,17 @@ pub(crate) fn present_nb_error(err: &NbError) -> String {
              Hint: inspect HEAD and status before any retry. \
              status={status_observed:?} ({guidance})"
         ),
+        NbError::GateTimeout { gate, timeout_ms }
+            if gate == "cross-process" =>
+        {
+            format!(
+                "Notebook is busy: another process holds the cross-process \
+             transaction lock; the operation timed out after \
+             {timeout_ms}ms waiting for it.\n\
+             Hint: retry later; concurrent notebook operations are \
+             serialized."
+            )
+        },
         NbError::GateTimeout { gate, timeout_ms } => format!(
             "The notebook `{gate}` is busy; the operation timed out after \
              {timeout_ms}ms.\n\
@@ -854,6 +868,26 @@ mod tests {
         assert!(is_busy_retryable(&NbError::DirtyBaseline {
             guidance: "g".to_string()
         }));
+    }
+
+    #[test]
+    fn cross_process_gate_timeout_names_lock_and_is_not_retryable() {
+        let err = NbError::GateTimeout {
+            gate: "cross-process".to_string(),
+            timeout_ms: 60_000,
+        };
+        let presented = present_nb_error(&err);
+        assert!(
+            presented.contains("cross-process transaction lock"),
+            "transaction-lock diagnostic expected: {presented}"
+        );
+        assert!(
+            !presented.contains("notebook `cross-process`"),
+            "gate label must not render as a notebook name: {presented}"
+        );
+        // nb-api already waited its full gate budget before
+        // refusing, so the dispatch layer must not re-wait.
+        assert!(!is_busy_retryable(&err));
     }
 
     #[test]
