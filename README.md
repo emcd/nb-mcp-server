@@ -5,12 +5,13 @@
 [![Package Version](https://img.shields.io/crates/v/nb-mcp-server)](https://crates.io/crates/nb-mcp-server/)
 [![Documentation](https://docs.rs/nb-mcp-server/badge.svg)](https://docs.rs/nb-mcp-server/)
 
-📓 **MCP server for [nb](https://github.com/xwmx/nb) notebooks, offering typed tools for LLM-friendly note-taking.**
+📓 **MCP server for [nb](https://github.com/xwmx/nb) notebooks, offering LLM-friendly tools for note-taking.**
 
-Note content travels as JSON arguments, so shell and backtick
-escaping never corrupt it. Every operation names its notebook
-explicitly, which keeps per-project context predictable for agents,
-and every write lands as an atomic Git commit in the notebook
+Note content travels as JSON arguments, so shell backtick
+escaping never corrupts it. The server is bound to a default
+notebook that operations use unless a call names another,
+keeping per-project context predictable for agents, and every
+write lands as an atomic Git commit in the notebook
 repository. The `nb` CLI itself is not needed at runtime.
 
 ## Key Features ⭐
