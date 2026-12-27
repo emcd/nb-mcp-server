@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: 0.11.0
+_commit: 0.14.0
 _src_path: gh:emcd/rust-project-common
 authors: ''
 cpu_architectures:
@@ -8,18 +8,21 @@ cpu_architectures:
 crate_name: nb-mcp-server
 crate_shape:
 - library
-description: MCP server wrapping the nb CLI for LLM-friendly note-taking
+description: MCP server for nb notebooks, offering LLM-friendly tools for note-taking
 enable_benchmarking: false
+enable_cargo_deny: false
 enable_custom_ci: true
+enable_documentation: false
 enable_fuzzing: false
 enable_property_tests: false
 enable_publication: true
 gh_owner: emcd
-license: Apache-2.0
 operating_systems:
 - linux
 - macos
 - windows
+platform_exclusions:
+- macos:x86_64
 project_name: nb-mcp-server
 rust_version: '1.98'
 workspace_mode: none

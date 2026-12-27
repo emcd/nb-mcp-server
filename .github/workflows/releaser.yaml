@@ -76,7 +76,7 @@ jobs:
         shell: bash
 
       - name: Package
-        run: cargo package --locked --no-verify
+        run: cargo package --locked
 
   build-binaries:
     needs: [initialize, release-gates, package, custom-release]
@@ -198,7 +198,7 @@ jobs:
             "name": "nb-mcp-server",
             "display_name": "nb-mcp-server",
             "version": "${version}",
-            "description": "MCP server wrapping the nb CLI for LLM-friendly note-taking",
+            "description": "MCP server for nb notebooks, offering LLM-friendly tools for note-taking",
             "author": {
               "name": "emcd"
             },
@@ -395,7 +395,7 @@ jobs:
               "name": f"io.github.{owner}/nb-mcp-server",
               "title": "nb-mcp-server",
               "description": (
-                  "MCP server wrapping the nb CLI for LLM-friendly note-taking"
+                  "MCP server for nb notebooks, offering LLM-friendly tools for note-taking"
               ),
               "repository": {"url": f"https://github.com/{repo}", "source": "github"},
               "version": version,

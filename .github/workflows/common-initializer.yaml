@@ -25,11 +25,26 @@ jobs:
 
           {"os": "linux", "cpu": "x86_64", "runner": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu"}
           {"os": "linux", "cpu": "arm64", "runner": "ubuntu-24.04-arm", "target": "aarch64-unknown-linux-gnu"}
-          {"os": "macos", "cpu": "x86_64", "runner": "macos-26-intel", "target": "x86_64-apple-darwin"}
           {"os": "macos", "cpu": "arm64", "runner": "macos-26", "target": "aarch64-apple-darwin"}
           {"os": "windows", "cpu": "x86_64", "runner": "windows-2025", "target": "x86_64-pc-windows-msvc"}
           {"os": "windows", "cpu": "arm64", "runner": "windows-11-arm", "target": "aarch64-pc-windows-msvc"}
           EOF
           )"
+          if [ "$(echo "${platforms}" | jq --arg os "linux" '[.[] | select(.os == $os)] | length')" -eq 0 ]; then
+            echo "::error::Selected operating system 'linux' emits no CI cells; select another CPU architecture for it or adjust platform_exclusions (see the application guide)" >&2
+            exit 1
+          fi
+          if [ "$(echo "${platforms}" | jq --arg os "macos" '[.[] | select(.os == $os)] | length')" -eq 0 ]; then
+            echo "::error::Selected operating system 'macos' emits no CI cells; select another CPU architecture for it or adjust platform_exclusions (see the application guide)" >&2
+            exit 1
+          fi
+          if [ "$(echo "${platforms}" | jq --arg os "windows" '[.[] | select(.os == $os)] | length')" -eq 0 ]; then
+            echo "::error::Selected operating system 'windows' emits no CI cells; select another CPU architecture for it or adjust platform_exclusions (see the application guide)" >&2
+            exit 1
+          fi
+          if [ "$(echo "${platforms}" | jq 'length')" -eq 0 ]; then
+            echo "::error::No platforms would be emitted; adjust operating_systems, cpu_architectures, or platform_exclusions (see the application guide)" >&2
+            exit 1
+          fi
           echo "platforms=${platforms}" >>${GITHUB_OUTPUT}
           cat ${GITHUB_OUTPUT}
