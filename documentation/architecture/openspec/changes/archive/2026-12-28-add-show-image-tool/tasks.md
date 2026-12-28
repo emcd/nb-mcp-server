@@ -45,6 +45,6 @@
   test suites both feature sets, doctests, linecheck exit 0
 - [x] 3.2 `restart_server` smoke including one live image read against a
   scratch notebook
-- [ ] 3.3 Sync the delta (first-class count 25), strict-validate,
+- [x] 3.3 Sync the delta (first-class count 25), strict-validate,
   archive in the usual order, record refs in the review thread
 - [ ] 3.4 Push and release only on operator approval
